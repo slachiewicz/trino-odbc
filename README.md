@@ -16,7 +16,7 @@ Windows BI tools (Excel, Power BI Desktop and Gateway, Tableau, SSIS, Access) to
     non-functional (`N-`)
   - §7 the version 1 cut
   - §9 a source-level gap analysis of stackable-odbc-trino v0.1.2 against the spec
-- [`CLAUDE.md`](CLAUDE.md): working rules for maintaining the spec
+- [`AGENTS.md`](AGENTS.md): working rules for maintaining the spec
 
 ## Status
 
