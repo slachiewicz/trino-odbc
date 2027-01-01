@@ -2,7 +2,7 @@ name: windows-smoke
 
 # Runs the pinned driver release on a hosted Windows runner, through the
 # Windows Driver Manager and MSDASQL, against a Trino inside WSL, and compares
-# what it does with what SPEC.md section 9.2 says it does. The Power BI
+# what it does with what SPEC.md section 9 says it does. The Power BI
 # connector runs in PQTest.exe, Microsoft's command-line test host for it. No
 # desktop application is involved; Excel, Power BI and the Gateway still need a
 # person.
@@ -50,6 +50,8 @@ jobs:
         run: >
           & "$env:WINDIR\SysWOW64\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass
           -File smoke/windows/msdasql_observe.ps1 -TrinoHost $env:TRINO_HOST -Out results/msdasql-32.json
+      - name: Trust the smoke run's certificate authority
+        run: smoke/windows/trust-ca.ps1
       - name: Install PQTest
         run: smoke/windows/install-pqtest.ps1
       - name: Observe the Power BI connector through PQTest

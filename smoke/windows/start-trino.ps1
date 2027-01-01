@@ -1,9 +1,7 @@
 # Start Trino for the smoke run on a Windows host that has WSL.
 # Trino does not start on Windows itself, so it runs in a WSL distribution
 # imported from a pinned Ubuntu root filesystem. Writes TRINO_HOST to
-# $env:GITHUB_ENV when that is set. It also adds the throwaway authority behind
-# Trino's HTTPS certificate to the machine's trusted roots, so run it only on a
-# machine that is thrown away, such as a hosted runner.
+# $env:GITHUB_ENV when that is set.
 $ErrorActionPreference = 'Stop'
 $env:WSL_UTF8 = '1'
 $smoke = Split-Path -Parent $PSScriptRoot
@@ -64,9 +62,6 @@ foreach ($candidate in $candidates) {
 }
 if (-not $trinoHost) { throw 'Trino runs inside WSL but is not reachable from Windows' }
 
-$ca = Join-Path $work 'ca.pem'
-& wsl.exe -d smoke -- cat /opt/smoke/ca.pem | Out-File -FilePath $ca -Encoding ascii
-Import-Certificate -FilePath $ca -CertStoreLocation Cert:\LocalMachine\Root | Format-List Subject, Thumbprint
 if ($env:GITHUB_ENV) {
     "TRINO_HOST=$trinoHost" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
     "WSL_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8

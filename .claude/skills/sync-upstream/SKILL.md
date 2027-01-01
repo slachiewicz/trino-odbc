@@ -48,7 +48,7 @@ the code (see the `verify` skill for what counts as evidence) and decide:
 - changed shape: rewrite the row, keeping its requirement ID.
 
 The Windows run does part of this for you: pushing the moved pin to a pull request runs
-the new release against what §9.2 says, and each `DIFFERS` in its report is a row to
+the new release against what §9 says, and each `DIFFERS` in its report is a row to
 re-read. A row without a smoke check in its Evidence still has to be read in source.
 
 Then look for what is new: features or regressions in the changelog that touch a

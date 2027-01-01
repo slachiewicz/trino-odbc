@@ -35,7 +35,8 @@ WORKERS = 3  # evaluations at a time; each starts a PQTest and an engine process
 # One row per value a filter below looks for, and one that it must leave out.
 SETUP = [
     f"DROP TABLE IF EXISTS memory.default.{SUITE_TABLE}",
-    f"""CREATE TABLE memory.default.{SUITE_TABLE} AS SELECT t.*, rpad('', 40000, 'x') AS long FROM (VALUES
+    f"""CREATE TABLE memory.default.{SUITE_TABLE} AS SELECT t.*, rpad('', 40000, 'x') AS long,
+      9007199254740991 + id AS big FROM (VALUES
       (1, CAST('O''Brien' AS varchar), CAST('x' AS varchar(10)), DATE '2026-01-02',
        TIMESTAMP '2026-01-02 03:04:05.678', TIMESTAMP '2026-01-02 03:04:05.678901',
        TIMESTAMP '2026-01-02 03:04:05.678 Europe/Warsaw', TIME '03:04:05', CAST(1.50 AS decimal(10,2)),
@@ -132,8 +133,7 @@ def connector_loads(run, pq):
     run.record("connector-info", "P-3", "credential kinds are `UsernamePassword`, `Implicit` and `OAuth`",
                f"{info['Name']} {info['Version']}, load error {info['ErrorStatus']}, credential kinds {kinds}; "
                f"members {json.dumps(info['Members'])[:500]}",
-               info["ErrorStatus"] is None and len(kinds) == 3 and {"UsernamePassword"} < set(kinds)
-               and "Key" not in kinds and "Windows" not in kinds)
+               info["ErrorStatus"] is None and kinds == ["Implicit", "OAuth", "UsernamePassword"])
 
 
 def credential(run, pq):
@@ -195,7 +195,8 @@ def navigation(name, claim, steps, wanted, reads_tables):
         run.record("connector-" + name, "P-4", claim,
                    f"{sorted(filter(None, values(got, 'Name')))} {got.message}; all SQL: {' ;; '.join(got.sql)[:900]}",
                    got.passed and wanted <= set(values(got, "Name"))
-                   and any(s.endswith("FROM information_schema.tables") for s in got.sql) == reads_tables)
+                   and any("system.jdbc.catalogs" in s for s in got.sql)
+                   and any("information_schema.tables" in s for s in got.sql) == reads_tables)
     return check
 
 
@@ -211,22 +212,40 @@ def prompt_mode(run, pq):
                modes == ["NoPrompt"])
 
 
-# The first row, as each column should arrive. The session is in UTC, Warsaw is one hour ahead.
+# Both rows, as each column should arrive. The session is in UTC, Warsaw is one hour ahead.
 WANTED = {
-    "text": "O'Brien", "short": "x", "d": "2026-01-02", "ts3": "2026-01-02T03:04:05.678",
-    "ts6": "2026-01-02T03:04:05.678901", "tstz": "2026-01-02T02:04:05.678", "t": "03:04:05", "amount": 1.5,
-    "dbl": 1.5, "flag": True, "js": '{"a":1}', "arr": "[1, 2]", "uid": "12151fd2-7586-11e9-8f9e-2a86e4085a59",
-    "bin": "AQI=",
+    "text": ["O'Brien", "Zażółć"],
+    "short": ["x", "y"],
+    "d": ["2026-01-02", "2026-02-03"],
+    "ts3": ["2026-01-02T03:04:05.678", "2026-02-03T04:05:06.789"],
+    "ts6": ["2026-01-02T03:04:05.678901", "2026-02-03T04:05:06.789012"],
+    "tstz": ["2026-01-02T02:04:05.678", "2026-02-03T03:05:06.789"],
+    "t": ["03:04:05", "04:05:06"],
+    "amount": [1.5, 2.5],
+    "dbl": [1.5, 2.5],
+    "flag": [True, False],
+    "js": ['{"a":1}', '{"a":2}'],
+    "arr": ["[1, 2]", "[3]"],
+    "uid": ["12151fd2-7586-11e9-8f9e-2a86e4085a59", "22151fd2-7586-11e9-8f9e-2a86e4085a59"],
+    "bin": ["AQI=", "AwQ="],
 }
 
 
 def read_column(column):
     def check(run, pq):
-        got = pq.evaluate(f"read-{column}", f'Table.SelectColumns(T("{SUITE_TABLE}"), {{"{column}"}})')
+        got = pq.evaluate(f"read-{column}", f'Table.SelectColumns(T("{SUITE_TABLE}"), {{"id", "{column}"}})')
         run.record("connector-read-" + column, "M-6", "the column reads through the connector", str(got),
-                   got.passed and len(got.rows) == 2
-                   and WANTED[column] in values(got, column))
+                   got.passed and {r.get("id"): r.get(column) for r in got.rows} == dict(zip((1, 2), WANTED[column])))
     return check
+
+
+REGIONS = {0: "AFRICA", 1: "AMERICA", 2: "ASIA", 3: "EUROPE", 4: "MIDDLE EAST"}
+TOTALS = {"F": 1035681023.49, "O": 1028376331.21, "P": 63339475.32}
+
+
+def joined(e):
+    return (sorted(values(e, "nationkey")) == list(range(25))
+            and all(r["rk"] == r["regionkey"] and r["region"] == REGIONS[r["rk"]] for r in e.rows))
 
 
 # name, expression, catalog and schema, what the SQL must contain, what the rows must satisfy
@@ -238,7 +257,7 @@ FOLDS = [
     ("filter-in", 'Table.SelectRows(T("nation"), each List.Contains({"FRANCE", "CHINA"}, [name]))', "tpch.tiny", r"where",
      lambda e: sorted(values(e, "name")) == ["CHINA", "FRANCE"]),
     ("filter-prefix", 'Table.SelectRows(T("nation"), each Text.StartsWith([name], "UNITED"))', "tpch.tiny", r"where",
-     lambda e: len(e.rows) == 2),
+     lambda e: sorted(values(e, "name")) == ["UNITED KINGDOM", "UNITED STATES"]),
     ("filter-unsized-text", 'Table.SelectRows(T("pq"), each [text] = "O\'Brien")[[id]]', "memory.default", r"where",
      lambda e: values(e, "id") == [1]),
     ("filter-date", 'Table.SelectRows(T("pq"), each [d] = #date(2026, 1, 2))[[id]]', "memory.default", r"where",
@@ -252,18 +271,19 @@ FOLDS = [
     ("filter-boolean", 'Table.SelectRows(T("pq"), each [flag] = true)[[id]]', "memory.default", r"where",
      lambda e: values(e, "id") == [1]),
     ("group", 'Table.Group(T("nation"), {"regionkey"}, {{"n", each Table.RowCount(_), Int64.Type}})', "tpch.tiny",
-     r"group by", lambda e: sorted(values(e, "n")) == [5] * 5),
+     r"group by", lambda e: {r["regionkey"]: r["n"] for r in e.rows} == dict.fromkeys(range(5), 5)),
     ("sum", 'Table.Group(T("orders"), {"orderstatus"}, {{"s", each List.Sum([totalprice]), type number}})',
-     "tpch.tiny", r"sum\(.*group by", lambda e: len(e.rows) == 3),
+     "tpch.tiny", r"sum\(.*group by", 
+     lambda e: {r["orderstatus"]: round(r["s"], 2) for r in e.rows} == TOTALS),
     ("join", 'Table.Join(T("nation")[[nationkey], [name], [regionkey]], "regionkey", '
              'Table.RenameColumns(T("region")[[regionkey], [name]], {{"regionkey", "rk"}, {"name", "region"}}), "rk", '
-             'JoinKind.Inner)', "tpch.tiny", r"join", lambda e: len(e.rows) == 25),
+             'JoinKind.Inner)', "tpch.tiny", r"join", joined),
     ("top", 'Table.FirstN(Table.Sort(T("nation"), {{"name", Order.Ascending}}), 3)', "tpch.tiny",
      r"order by.*limit 3", lambda e: values(e, "name") == ["ALGERIA", "ARGENTINA", "BRAZIL"]),
     ("skip", 'Table.FirstN(Table.Skip(Table.Sort(T("nation"), {{"name", Order.Ascending}}), 2), 3)', "tpch.tiny",
      r"offset 2 limit 3", lambda e: values(e, "name") == ["BRAZIL", "CANADA", "CHINA"]),
     ("distinct", 'Table.Distinct(T("nation")[[regionkey]])', "tpch.tiny", r"distinct|group by",
-     lambda e: len(e.rows) == 5),
+     lambda e: sorted(values(e, "regionkey")) == list(range(5))),
 ]
 
 
@@ -283,11 +303,22 @@ def time_filter(run, pq):
 
 
 def time_slicer(run, pq):
-    # The connector's comments say a Power BI time slicer compares on this base date.
-    got = pq.evaluate("time-slicer", f'Table.SelectRows(T("{SUITE_TABLE}"), each DateTime.From([t]) = '
-                      '#datetime(1899, 12, 30, 3, 4, 5))[[id]]', fold=True)
-    run.record("connector-time-slicer", "P-2", "a `time` column compared as a datetime is refused, not answered with "
-               "no rows", str(got), not got.passed and NOT_FOLDED in got.message)
+    # The connector's comments say a Power BI time slicer compares on this base date. The same
+    # comparison on a date column is the control: it has to fold, or the refusal says nothing about `time`.
+    def compare(name, column, value):
+        return pq.evaluate(name, f'Table.SelectRows(T("{SUITE_TABLE}"), each DateTime.From([{column}]) = '
+                           f'#datetime({value}))[[id]]', fold=True)
+    got = compare("time-slicer", "t", "1899, 12, 30, 3, 4, 5")
+    control = compare("date-slicer", "d", "2026, 1, 2, 0, 0, 0")
+    run.record("connector-time-slicer", "P-2", "a `time` column compared as a datetime is refused, while a date column "
+               "folds", f"time: {got} ## date: {control}",
+               not got.passed and NOT_FOLDED in got.message and control.passed and values(control, "id") == [1])
+
+
+def bigint_filter(run, pq):
+    got = pq.evaluate("bigint", f'Table.SelectRows(T("{SUITE_TABLE}"), each [big] = 9007199254740993)[[id]]', fold=True)
+    run.record("connector-bigint-filter", "P-2", "an equality filter on a bigint above 2^53 also matches its neighbour",
+               str(got), got.passed and sorted(values(got, "id")) == [1, 2])
 
 
 def microsecond_filter(run, pq):
@@ -322,10 +353,12 @@ def not_foldable(run, pq):
                str(got), not got.passed and NOT_FOLDED in got.message)
 
 
-def native_query(run, pq):
-    got = pq.evaluate("native", 'Value.NativeQuery(Source, "SELECT 42 AS answer")')
-    run.record("connector-native-query", "P-7", "`Value.NativeQuery` is refused", str(got),
-               not got.passed and "Native queries aren't supported" in got.message)
+def native_query(name, target):
+    def check(run, pq):
+        got = pq.evaluate("native-" + name, f'Value.NativeQuery({target}, "SELECT 42 AS answer")')
+        run.record("connector-native-query-" + name, "P-7", "`Value.NativeQuery` is refused", str(got),
+                   not got.passed and "Native queries aren't supported" in got.message)
+    return check
 
 
 def options(run, pq):
@@ -371,7 +404,9 @@ CHECKS = [
     ("connector-time-filter", "P-2", time_filter),
     ("connector-time-slicer", "P-2", time_slicer),
     ("connector-microsecond-filter", "P-2", microsecond_filter),
-    ("connector-native-query", "P-7", native_query),
+    ("connector-bigint-filter", "P-2", bigint_filter),
+    ("connector-native-query-navigator", "P-7", native_query("navigator", "Source")),
+    ("connector-native-query-catalog", "P-7", native_query("catalog", 'Source{[Name = "memory"]}[Data]')),
     ("connector-session-properties", "P-9", options),
 ]
 
@@ -386,6 +421,8 @@ def main():
     parser.add_argument("--https-port", default="8443")
     parser.add_argument("--out", default="connector.json")
     args = parser.parse_args()
+    if args.host != "localhost":
+        raise SystemExit(f"the HTTPS certificate names localhost, and the coordinator is at {args.host}")
     base = (f"Driver={{{args.driver}}};Host={args.host};Port={args.port};Protocol=http;"
             "User=smoke;Catalog=memory;Schema=default")
     run = Run(base, f"http://{args.host}:{args.port}")

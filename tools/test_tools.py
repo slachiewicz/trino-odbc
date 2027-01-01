@@ -129,9 +129,9 @@ class LintTest(unittest.TestCase):
             self.assertEqual(len(spec_lint.check_smoke([bad], sources + "\nx = 'agrees'")), 1, bad)
 
     def test_a_family_of_python_checks_can_be_cited(self):
-        sources = """FOLDS = [("top", 1)]\nrun.record("connector-fold-" + name, "P-2")"""
+        sources = """FOLDS = [\n    ("top", 1),\n]\nx = "other"\nrun.record("connector-fold-" + name, "P-2")"""
         self.assertEqual(spec_lint.check_smoke(["smoke `connector-fold-*`, `connector-fold-top`"], sources), [])
-        for bad in ("smoke `connector-fold-tpo`", "smoke `connector-*`", "smoke `connector-fold-`"):
+        for bad in ("smoke `connector-fold-tpo`", "smoke `connector-fold-other`", "smoke `connector-*`", "smoke `connector-fold-`"):
             self.assertEqual(len(spec_lint.check_smoke([bad], sources)), 1, bad)
 
 
