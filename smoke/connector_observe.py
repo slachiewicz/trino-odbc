@@ -6,7 +6,9 @@ the connector under test. Each check runs one expression, looks at the rows
 that came back, and asks the coordinator which SQL arrived. Folding checks run
 with --failOnFoldingFailure, which fails a query DirectQuery would refuse.
 Windows only; needs PQTest.exe from the Power Query SDK tools, and a Trino with
-the `memory` and `tpch` catalogs and no authentication.
+the `memory` and `tpch` catalogs: no authentication on --port, and password
+authentication (smoke/smoke-password) on --https-port with a certificate that
+this machine trusts. smoke/start-trino.sh starts one.
 
   python smoke/connector_observe.py --pqtest PQTest.exe --mez StackableTrinoODBC.mez --out connector.json
 """
@@ -47,13 +49,14 @@ SETUP = [
 
 
 class PQTest:
-    def __init__(self, exe, mez, host, port, run, work):
-        self.exe, self.mez, self.host, self.port, self.run, self.work = exe, mez, host, port, run, work
+    def __init__(self, exe, mez, host, port, https_port, run, work):
+        self.exe, self.mez, self.run, self.work = exe, mez, run, work
+        self.host, self.port, self.https_port = host, port, https_port
         self.observer_lock = threading.Lock()
 
-    def call(self, command, *args, env=None):
+    def call(self, command, *args, env=None, stdin=None):
         done = subprocess.run([self.exe, command, "--extension", self.mez, *args], capture_output=True,
-                              timeout=300, env={**os.environ, **(env or {})})
+                              input=stdin and stdin.encode(), timeout=300, env={**os.environ, **(env or {})})
         text = done.stdout.decode("utf-8-sig", "replace").strip()
         try:
             return json.loads(text)
@@ -61,9 +64,22 @@ class PQTest:
             error = done.stderr.decode("utf-8", "replace").strip()
             raise RuntimeError(f"{command} exited with {done.returncode}: {text[:400]} {error[:400]}") from None
 
+    def store_credential(self, name, query, kind, properties):
+        # PQTest reads the credential from stdin whenever that is not a console.
+        answer = self.call("set-credential", "--queryFile", self.file(name, query), stdin=json.dumps({
+            "AuthenticationKind": kind, "AuthenticationProperties": properties,
+            "PrivacySetting": "None", "Permissions": []}))
+        if answer.get("Status") != "Success":
+            raise RuntimeError(f"set-credential: {answer}")
+        return answer
+
     def source(self, name, catalog, options="", user='"smoke"'):
         return (f'{KIND}.Contents("{self.host}", {self.port}, "{catalog}", null, {user}, "http", '
                 f'[Source = "{self.run.source("pq-" + name)}"{options}])')
+
+    def https(self):
+        """The arguments TestConnection itself passes: no user, no protocol, no options."""
+        return f'{KIND}.Contents("{self.host}", {self.https_port}, "tpch")'
 
     def file(self, name, query):
         path = self.work / f"{name}.query.pq"
@@ -121,18 +137,34 @@ def connector_loads(run, pq):
 
 
 def credential(run, pq):
-    path = pq.file("credential", pq.source("credential", "memory"))
-    other = pq.file("credential-tpch", pq.source("credential", "tpch"))
-    for query in (path, other):
-        answer = pq.call("set-credential", "--queryFile", query, "--authenticationKind", "Anonymous")
-        if answer.get("Status") != "Success":
-            raise RuntimeError(f"set-credential: {answer}")
+    for name, catalog in (("credential", "memory"), ("credential-tpch", "tpch")):
+        answer = pq.store_credential(name, pq.source("credential", catalog), "Anonymous", {})
     run.record("connector-credential", "P-3", "", f"anonymous credential stored: {json.dumps(answer)}", None)
 
 
+def password_credential(run, pq):
+    answer = pq.store_credential("password", pq.https(), "UsernamePassword",
+                                 {"Username": "smoke", "Password": "smoke-password"})
+    run.record("connector-password-credential", "P-3", "", f"password credential stored: {json.dumps(answer)}", None)
+
+
+def password_over_https(run, pq):
+    query = f'Table.SelectColumns({pq.https()}, {{"Name"}})'
+    result = pq.call("run-test", "--queryFile", pq.file("https", query))[0]
+    run.record("connector-password", "P-3, T-2", "a password credential over HTTPS connects, and the certificate is "
+               "checked against the Windows store", json.dumps(result, ensure_ascii=False)[:900],
+               result["Status"] == "Passed" and "tiny" in [r.get("Name") for r in result["Output"]])
+
+
 def test_connection(run, pq):
-    answer = pq.call("test-connection", "--queryFile", pq.file("credential", pq.source("credential", "memory")))
-    run.record("connector-test-connection", "P-11", "", json.dumps(answer, ensure_ascii=False)[:900], None)
+    answer = pq.call("test-connection", "--queryFile", pq.file("test-password", pq.https()))
+    run.record("connector-test-connection", "P-11", "`TestConnection` succeeds with a password credential over HTTPS",
+               json.dumps(answer, ensure_ascii=False)[:900], answer.get("Status") == "Success")
+
+
+def test_connection_anonymous(run, pq):
+    answer = pq.call("test-connection", "--queryFile", pq.file("test-anon", pq.source("credential", "memory")))
+    run.record("connector-test-connection-anonymous", "P-11", "", json.dumps(answer, ensure_ascii=False)[:900], None)
 
 
 def schemas(run, pq):
@@ -252,9 +284,12 @@ def options(run, pq):
 FIRST = [
     ("connector-info", "P-3", connector_loads),
     ("connector-credential", "P-3", credential),
+    ("connector-password-credential", "P-3", password_credential),
 ]
 CHECKS = [
+    ("connector-password", "P-3, T-2", password_over_https),
     ("connector-test-connection", "P-11", test_connection),
+    ("connector-test-connection-anonymous", "P-11", test_connection_anonymous),
     ("connector-schemas", "P-4", schemas),
     ("connector-tables", "P-4", tables),
     ("connector-noprompt", "A-4, P-3", prompt_mode),
@@ -275,6 +310,7 @@ def main():
     parser.add_argument("--driver", default="stackable_odbc_trino")
     parser.add_argument("--host", default="localhost")
     parser.add_argument("--port", default="8080")
+    parser.add_argument("--https-port", default="8443")
     parser.add_argument("--out", default="connector.json")
     args = parser.parse_args()
     base = (f"Driver={{{args.driver}}};Host={args.host};Port={args.port};Protocol=http;"
@@ -283,7 +319,7 @@ def main():
     for sql in SETUP:
         run.observer.run(sql)
     with tempfile.TemporaryDirectory() as work:
-        pq = PQTest(args.pqtest, args.mez, args.host, args.port, run, pathlib.Path(work))
+        pq = PQTest(args.pqtest, args.mez, args.host, args.port, args.https_port, run, pathlib.Path(work))
         for check_id, req, fn in FIRST:
             run.attempt(check_id, req, lambda fn=fn: fn(run, pq))
         with ThreadPoolExecutor(WORKERS) as pool:

@@ -1,10 +1,12 @@
 #!/bin/bash
-# Start a single-node Trino with the memory and tpch catalogs and no
-# authentication, for the smoke checks. Runs on Linux and inside WSL.
+# Start a single-node Trino with the memory and tpch catalogs for the smoke
+# checks: no authentication on port 8080, HTTPS with password authentication on
+# port 8443. Runs on Linux and inside WSL. The certificate of the authority
+# that signed the HTTPS one is left in <work dir>/ca.pem.
 #
 #   smoke/start-trino.sh <trino-server.tar.gz> <jdk.tar.gz> <work dir>
 #
-# Only the server core and the two connectors are unpacked from the tarball,
+# Only the server core and the plugins below are unpacked from the tarball,
 # which keeps start-up to a few seconds.
 set -euo pipefail
 
@@ -17,12 +19,27 @@ mkdir -p "$work/jdk"
 tar xzf "$jdk_tgz" -C "$work/jdk" --strip-components=1
 top=$(tar tzf "$trino_tgz" 2>/dev/null | head -1 | cut -d/ -f1 || true)
 tar xzf "$trino_tgz" -C "$work" "$top/bin" "$top/lib" "$top/secrets-plugin" \
-  "$top/plugin/memory" "$top/plugin/tpch"
+  "$top/plugin/memory" "$top/plugin/tpch" "$top/plugin/password-authenticators"
 cp -r "$here/trino-etc" "$work/$top/etc"
 echo "node.data-dir=$work/data" >> "$work/$top/etc/node.properties"
 
 export JAVA_HOME="$work/jdk"
 export PATH="$JAVA_HOME/bin:$PATH"
+
+# A throwaway authority and a certificate for localhost, made afresh for each run.
+etc="$work/$top/etc"
+key() { keytool "$@" -storetype PKCS12 -storepass changeit 2>/dev/null; }
+key -genkeypair -keystore "$work/ca.p12" -alias ca -keyalg RSA -keysize 2048 -validity 2 \
+  -dname "CN=trino-odbc smoke CA" -ext bc:c
+key -exportcert -keystore "$work/ca.p12" -alias ca -rfc > "$work/ca.pem"
+key -genkeypair -keystore "$etc/server.p12" -alias server -keyalg RSA -keysize 2048 -validity 2 \
+  -dname "CN=localhost"
+key -certreq -keystore "$etc/server.p12" -alias server |
+  key -gencert -keystore "$work/ca.p12" -alias ca -rfc -validity 2 \
+    -ext san=dns:localhost,ip:127.0.0.1 -ext eku=serverAuth > "$work/server.pem"
+key -importcert -keystore "$etc/server.p12" -alias ca -file "$work/ca.pem" -noprompt
+key -importcert -keystore "$etc/server.p12" -alias server -file "$work/server.pem" -noprompt
+
 # The launcher daemonises; the server log is $work/data/var/log/server.log.
 "$work/$top/bin/launcher" start
 
