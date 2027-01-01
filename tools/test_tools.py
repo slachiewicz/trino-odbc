@@ -128,6 +128,12 @@ class LintTest(unittest.TestCase):
         for bad in ("smoke `*`", "smoke `agrees`", "smoke `row-count-64`", "smoke `row-count` and `nope`"):
             self.assertEqual(len(spec_lint.check_smoke([bad], sources + "\nx = 'agrees'")), 1, bad)
 
+    def test_a_family_of_python_checks_can_be_cited(self):
+        sources = """FOLDS = [("top", 1)]\nrun.record("connector-fold-" + name, "P-2")"""
+        self.assertEqual(spec_lint.check_smoke(["smoke `connector-fold-*`, `connector-fold-top`"], sources), [])
+        for bad in ("smoke `connector-fold-tpo`", "smoke `connector-*`", "smoke `connector-fold-`"):
+            self.assertEqual(len(spec_lint.check_smoke([bad], sources)), 1, bad)
+
 
 class DriftTest(unittest.TestCase):
     def test_newest_ignores_prereleases_and_orders_numerically(self):

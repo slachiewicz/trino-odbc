@@ -193,17 +193,21 @@ def check_pins(lines, lock, readme):
 
 def check_smoke(lines, sources):
     """`smoke `a`, `b-*`` cites checks by the id the scripts in smoke/ record."""
-    python_ids = set(re.findall(r"""\brecord\(\s*["']([a-z0-9-]+)["']""", sources))
+    python = re.findall(r"""\brecord\(\s*["']([a-z0-9-]+)["'](\s*\+)?""", sources)
+    python_ids = {name for name, plus in python if not plus}
     # The MSDASQL script appends the bitness of its process; "column-$(...)" is a prefix.
     shell = re.findall(r"""\bRecord ["']([a-z0-9-]+)(["']|\$)""", sources)
     exact = {name for name, end in shell if end != "$"}
     prefixes = {name for name, end in shell if end == "$"}
+    # In Python a family is written record("connector-fold-" + name, ...).
+    python_prefixes = {name for name, plus in python if plus}
 
     def known(name):
         if name.endswith("-*"):
-            return name[:-1] in prefixes
+            return name[:-1] in prefixes | python_prefixes
         stem = re.sub(r"-(32|64)$", "", name)
-        return name in python_ids or stem in exact or any(stem.startswith(p) for p in prefixes)
+        return (name in python_ids or stem in exact or any(stem.startswith(p) for p in prefixes)
+                or any(name.startswith(p) and f'"{name[len(p):]}"' in sources for p in python_prefixes))
 
     errors = []
     for i, line in enumerate(lines):
