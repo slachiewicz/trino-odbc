@@ -11,8 +11,8 @@ Windows BI tools (Excel, Power BI Desktop and Gateway, Tableau, SSIS, Access) to
     [stackabletech/stackable-odbc-trino](https://github.com/stackabletech/stackable-odbc-trino),
     Starburst V3, Simba, CData
   - §3–§4 requirements with stable IDs: protocol (`F-`), authentication (`A-`), TLS
-    (`T-`), SQL semantics (`S-`), ODBC surface and type mapping (§3.4, §3.6),
-    connection parameters (§3.7), Windows integration (`W-`), Power BI connector (`P-`),
+    (`T-`), ODBC surface (`O-`), SQL semantics (`S-`), type mapping (`M-`), connection
+    parameters (`C-`), Windows integration (`W-`), Power BI connector (`P-`),
     non-functional (`N-`)
   - §6 open decisions, §7 the version 1 cut
   - §9 a source-level gap analysis of stackable-odbc-trino v0.4.0 against the spec
