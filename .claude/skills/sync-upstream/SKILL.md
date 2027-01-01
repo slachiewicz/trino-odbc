@@ -24,7 +24,9 @@ requirement IDs each entry touches.
 
 Edit the upstream's line in `upstreams.lock`: the new tag and the commit it points at
 (`git ls-remote <url> 'refs/tags/<tag>^{}'`, or the plain tag line for a lightweight
-tag). Then:
+tag). For the Stackable driver or Trino, move `smoke/assets.lock` too: the new release's
+URL and the SHA-256 of the file (Stackable publishes `sha256sums.txt`; check it against
+your own download). Then:
 
 ```bash
 tools/fetch-upstreams.sh
@@ -43,6 +45,10 @@ the code (see the `verify` skill for what counts as evidence) and decide:
 - still true: update the evidence to the new file and line;
 - closed upstream: move it to §9.1 with the release that closed it;
 - changed shape: rewrite the row, keeping its requirement ID.
+
+The Windows run does part of this for you: pushing the moved pin to a pull request runs
+the new release against what §9.2 says, and each `DIFFERS` in its report is a row to
+re-read. A row without a smoke check in its Evidence still has to be read in source.
 
 Then look for what is new: features or regressions in the changelog that touch a
 requirement the spec marks as present. A row is edited, never duplicated.

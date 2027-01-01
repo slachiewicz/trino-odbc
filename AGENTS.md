@@ -18,7 +18,8 @@ here yet; the deliverable so far is `SPEC.md`.
   upstream has been asked whether it wants the contributions (§6).
 - Next step, the part that needs a person: install Stackable v0.4.0 and run it under
   Excel, Microsoft Query, an MSDASQL linked server and a Power BI Gateway; record what
-  fails. The part that does not: the unattended Windows checks listed in §5.
+  fails. The part that does not is the unattended Windows run in `smoke/` (§5): it
+  installs the released driver on a hosted Windows runner and compares it with §9.2.
 
 ## Working rules for this repo
 
@@ -53,6 +54,14 @@ python3 -m unittest discover -s tools -p 'test_*.py'
 python3 tools/upstream_drift.py                   # upstream releases newer than the pins
 ```
 
+`.github/workflows/windows-smoke.yml` runs on a pull request that touches `smoke/`,
+`upstreams.lock` or the workflow, and on demand. It fails when the driver does something
+other than what a check says §9.2 claims. That is a finding, not a flaky test: read the
+report in the job log, decide whether the spec or the check is wrong, and correct that
+one. Never loosen a check only to make it pass. The ODBC half also runs on Linux:
+`smoke/start-trino.sh`, the driver's Linux build in `odbcinst.ini`, then
+`python3 smoke/odbc_observe.py`.
+
 The lint proves that a citation points at a line that exists at the pinned commit, not
 that the line says what the spec claims. For that, follow `.claude/skills/verify`: read
 the cited function, then have a reviewer with no context of the edit try to disprove
@@ -62,7 +71,8 @@ each new claim. When an upstream releases, follow `.claude/skills/sync-upstream`
 
 ## What an agent can do alone, and what it cannot
 
-- Alone: re-check any claim against the pinned sources, move a pin and re-verify §9,
+- Alone: add or change a smoke check and read what the Windows run observed, re-check any
+  claim against the pinned sources, move a pin and re-verify §9,
   keep the lint green, draft the text of an upstream issue or pull request.
 - Needs the maintainer: anything that runs Excel, Microsoft Query, Access or a Power BI
   Gateway; every row of §6; opening issues or pull requests in another project;

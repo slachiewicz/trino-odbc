@@ -147,13 +147,15 @@ of application connected; a driver that behaves the same for both answers it wit
 connections separately. Provide a `CharEncoding=utf8` override.
 
 **O-2** ODBC 2.x applications: with `SQL_ATTR_ODBC_VERSION = SQL_OV_ODBC2` on the environment the
-driver returns the 2.x date/time codes 9/10/11 (instead of 91/92/93) from `SQLDescribeCol`
-and `SQLDescribeParam` and in the `DATA_TYPE` column of `SQLGetTypeInfo`, `SQLColumns`,
-`SQLProcedureColumns`, `SQLSpecialColumns` and `SQLStatistics`, and posts ODBC 2.x
-SQLSTATEs from `SQLGetDiagRec`/`SQLGetDiagField`. The Driver Manager does the rest: it maps
-the 2.x codes in the arguments of `SQLBindCol`, `SQLGetData`, `SQLBindParameter` and
-`SQLGetTypeInfo` and in the result of `SQLColAttributes(SQL_COLUMN_TYPE)`; `SQLColAttribute`
-is not affected by the version. In 2.x mode the catalog argument of `SQLTables` is not a
+driver returns the 2.x date/time codes 9/10/11 (instead of 91/92/93) in the `DATA_TYPE`
+column of `SQLGetTypeInfo`, `SQLColumns`, `SQLProcedureColumns` and `SQLSpecialColumns`,
+and posts ODBC 2.x SQLSTATEs from `SQLGetDiagRec`/`SQLGetDiagField`. Neither is done for
+it by the Microsoft Driver Manager: the smoke run (§5) saw a 91 from `SQLColumns` and an
+`HY000` reach a 2.x application unchanged (unixODBC maps the SQLSTATE). The Driver Manager
+does the rest: it maps the 2.x codes in the arguments of `SQLBindCol`, `SQLGetData`,
+`SQLBindParameter` and `SQLGetTypeInfo`, and, as the same run observed, in what
+`SQLDescribeCol` and `SQLColAttribute` report for a result column. `SQLDescribeParam` was
+not observed; uncertain. In 2.x mode the catalog argument of `SQLTables` is not a
 search pattern. The Driver Manager maps the deprecated 2.x functions
 (`SQLSetConnectOption`, `SQLColAttributes`, ...) onto their 3.x equivalents, so the
 attribute handlers must accept the legacy option values; it does not map
@@ -432,14 +434,25 @@ ID"; a Trino connector starts as a `.mez` in the Custom Connectors folder (needs
   version range. GitHub-hosted Windows runners cannot run service or job containers, and
   Trino does not start on Windows
   (`trino:core/trino-main/src/main/java/io/trino/server/TrinoSystemRequirements.java:104`),
-  so a Windows job needs a Trino it can reach: WSL2 on the `windows-2025` image (present
-  in the image, not supported by GitHub; uncertain) or a remote cluster.
-- Windows checks that need no desktop application and can run unattended: both bitnesses
-  on one 64-bit host (a 32-bit Python or PowerShell loads the 32-bit driver); MSDASQL
-  through ADODB, which ships with Windows in both bitnesses and walks the prepare-time
-  metadata path (F-12) without a SQL Server; the Power BI connector through `PQTest.exe`
-  from the Power Query SDK tools, whose `--failOnFoldingFailure` replicates DirectQuery
-  and whose licence allows automated test use.
+  so a Windows job needs a Trino it can reach. WSL 2 on the `windows-2025` image does
+  it: a distribution imported from an Ubuntu root filesystem runs Trino 484 and answers
+  on `localhost` (observed 2027-01-01, WSL 3.0.5; whether GitHub supports WSL on
+  hosted runners is uncertain, so the image can change under it).
+- The unattended Windows run, `.github/workflows/windows-smoke.yml` with its checks in
+  `smoke/`, needs no desktop application and takes about two minutes. It installs the
+  released driver with the release's own `install.bat`, then observes it twice: through
+  the Windows Driver Manager, calling the ODBC API from Python `ctypes` and asking the
+  coordinator's `system.runtime.queries` what SQL arrived; and through MSDASQL and ADO
+  in 64-bit and 32-bit PowerShell, which ship with Windows. Most checks carry the claim
+  they test, and a difference, or a check that cannot run, fails the job; the rest only
+  record. The claims are copied into the scripts by hand, so editing §9.2 alone turns
+  nothing red, and a new driver release is seen once the pin moves. Every download is
+  pinned by SHA-256 in `smoke/assets.lock`. The ODBC half also runs on Linux under
+  unixODBC, which is how the two Driver Managers were compared (O-2, O-7).
+- Not in that run yet: the Power BI connector through `PQTest.exe` from the Power Query
+  SDK tools, whose `--failOnFoldingFailure` replicates DirectQuery and whose licence
+  allows automated test use; a SQL Server linked server (W-10); a 32-bit driver, once
+  one exists (a 32-bit Python or PowerShell on the same host loads it).
 - Stackable's Windows suite is the model to start from: pyodbc and ctypes through the
   Windows Driver Manager on a Windows Server VM, Trino on the Linux host, run by hand,
   not in CI (`stackable-odbc-trino:integration-tests/windows/WINDOWS.md`). The only
@@ -460,7 +473,7 @@ ID"; a Trino connector starts as a `.mez` in the Custom Connectors folder (needs
 
 | Decision | Options | Assessment |
 |---|---|---|
-| Build, contribute, or adopt | (a) new driver; (b) contribute to trinodb/trino-odbc; (c) adopt Stackable, contribute the §9.2 gaps, and negotiate a trinodb home | (b) needs a rewrite of the fetch and Unicode layers, which is most of a driver, but it is the one with client credentials, device code, DPAPI, an x86 MSI and a Gateway deployment today. (c) is still the most complete base, and draft 2 overstated it: at v0.4.0 it fetches one row at a time and has no prepare-time metadata, no update counts and no ODBC 2.x type codes, next to the auth and packaging gaps (§9.2). The honest description is "vendor-owned, single-vendor-maintained, five months old, six releases between August and December 2026, Apache-2.0, no CLA, forkable". It has not yet been run under Excel, MS Query, MSDASQL or a Gateway host, and nobody has asked upstream whether it wants the §9.2 contributions. (a) only wins if (c) fails that run or upstream declines. |
+| Build, contribute, or adopt | (a) new driver; (b) contribute to trinodb/trino-odbc; (c) adopt Stackable, contribute the §9.2 gaps, and negotiate a trinodb home | (b) needs a rewrite of the fetch and Unicode layers, which is most of a driver, but it is the one with client credentials, device code, DPAPI, an x86 MSI and a Gateway deployment today. (c) is still the most complete base, and draft 2 overstated it: at v0.4.0 it fetches one row at a time and has no prepare-time metadata and no update counts, and a column without a size stops MSDASQL, next to the auth and packaging gaps (§9.2). The honest description is "vendor-owned, single-vendor-maintained, five months old, six releases between August and December 2026, Apache-2.0, no CLA, forkable". It has been run through the Driver Manager and MSDASQL (§5), not yet under Excel, MS Query or a Gateway host, and nobody has asked upstream whether it wants the §9.2 contributions. (a) only wins if (c) fails that run or upstream declines. |
 | Language | C++ (trinodb, Simba), Rust (Stackable), Go via `-buildmode=c-shared` on top of trino-go-client | The Go option carries five independent risks that a spike under `isql` would not surface: a Go runtime inside a 32-bit Excel process (address-space reservation, GC threads); a DLL the Driver Manager may `FreeLibrary` (a Go DLL cannot be unloaded); a process-wide vectored exception handler inside a .NET host (the mashup container); cgo cross-toolchains for 386 and ARM64; and no CNG/Windows-store client-certificate support in `crypto/tls`. The spike must run under 32-bit Excel and the Gateway. Reusing trino-go-client is a development convenience, not a user benefit. |
 | HTTP and TLS stack | WinHTTP on SChannel, reqwest on rustls (Stackable), reqwest on native-tls, libcurl (trinodb) | The choice is the HTTP stack, not only TLS. rustls with the platform verifier already gives the Windows store and revocation (W-5). WinHTTP adds proxy discovery (F-8), client certificates from the Windows store (A-8) and built-in Negotiate, but its Negotiate can fall back to NTLM, which A-7 forbids. Kerberos is its own SSPI package: it works over any stack by building the `Authorization: Negotiate` header by hand, so it does not decide this row. |
 | Governance | trinodb org, own org, Stackable org | trinodb membership carries the "official" label users search for. A listing on trino.io is not automatic with it: the client-driver page lists only the Simba and Starburst ODBC drivers, not trinodb's own. |
@@ -479,8 +492,9 @@ parts:
   Microsoft Query), Power BI Desktop, a Gateway refresh, a SQL Server linked server.
   32-bit Excel cannot load today's x64-only build; that failure is known without running
   it.
-- Can run unattended on a hosted Windows runner, given a Trino it can reach (§5): install
-  the release zip, then pyodbc, MSDASQL through ADODB, and the connector through PQTest.
+- Runs unattended on a hosted Windows runner (§5): the release zip, the ODBC API through
+  the Driver Manager, and MSDASQL through ADO. Done 2027-01-01; what it observed is in
+  §9.2. The connector through PQTest is not built.
 
 Also before deciding: ask upstream. Of the §9.2 gaps only MSI with signing (Stackable
 issue #20) and native query (#19) have an issue in Stackable's tracker.
@@ -534,7 +548,13 @@ Scorecard, `SQLBrowseConnect` and `ConfigDriverW`.
 - https://trino.io/ecosystem/client-driver.html
 - https://learn.microsoft.com/en-us/sql/odbc/reference (Unicode drivers, backward
   compatibility appendixes, `SQLSetStmtAttr`, `SQLGetData`, `SQLSetPos`, `SQLGetInfo`,
-  connection pooling, Core interface conformance, registry entries)
+  connection pooling, Core interface conformance, registry entries; "Datetime Data Type
+  Changes" and "SQLSTATE Mappings" and "Transfer Octet Length" read 2027-01-01)
+- Smoke run of 2027-01-01 (§5): Stackable v0.4.0 x64 from its release zip on a hosted
+  `windows-2025` runner against Trino 484 in WSL 2,
+  https://github.com/slachiewicz/trino-odbc/actions/runs/53163567707 (GitHub
+  deletes old logs; a new run reproduces it); the ODBC checks also
+  under unixODBC 2.3.12 on Linux
 - https://learn.microsoft.com/en-us/power-bi/connect-data/service-gateway-custom-connectors
 - https://learn.microsoft.com/en-us/power-query/handling-gateway-support
 - https://learn.microsoft.com/en-us/power-query/odbc-parameters
@@ -611,11 +631,31 @@ Still uncertain after this pass, each marked where it stands: the code page for
 `SQL_GD_BLOCK`; whether MS Query and Access are ODBC 2.x applications; per-user driver
 registration under HKCU (W-2); Store Office (W-12); whether the `Kerberos` package's
 token is accepted unwrapped (A-7); the generic ODBC connector with Windows credentials
-on a gateway (P-11); WSL2 on hosted Windows runners (§5); whether Power BI connects with
+on a gateway (P-11); whether Power BI connects with
 `SQL_DRIVER_NOPROMPT` (§6); the server default of `protocol.spooling.enabled` (F-6);
 what `DESCRIBE OUTPUT` returns for DML (F-12); environment-variable proxies in Stackable
 (F-8); whether `DELETE /v1/query/{id}` is open to every user (§9.1). The three new drivers in §1
-were not read in source. Nothing in this document has been run against a driver build.
+were not read in source.
+
+The unattended Windows run (2027-01-01, §5) then put the released v0.4.0 binary behind
+some of the §9.2 rows. It agreed with A-2, F-11, O-1, O-6, O-7, S-2, S-4, S-6, S-8, S-9
+and W-1, and with these parts of §9.1: cancel, the transaction capability (S-5), the
+interval and `timestamp with time zone` types (M-11, M-12), and `01S02` substitution. It
+corrected or added four things. O-2: the Microsoft Driver Manager does map the date and
+time codes of `SQLDescribeCol` and `SQLColAttribute` for a 2.x application, which this
+draft had left to the driver. M-6: a column without a size does not merely make MSDASQL
+allocate badly, it fails the query; more types are affected, and the octet length is
+wrong. F-12: a prepared ADO command over MSDASQL works without prepare-time metadata.
+O-9 is a new gap row.
+
+A fresh-context reviewer then read that change, the run log and the checks. It found
+sentences that said more than was observed (O-2, O-9, M-6, linked servers, the list of
+what was run), the octet-length error in M-6, and checks that could agree for the wrong
+reason: any failure counted as the expected one, and a missing result file went
+unnoticed. Both were corrected and the run repeated; the run cited above is the repeat.
+
+Not run against a driver build: the rest of §9.1, the §9.2 rows without a smoke check,
+the connector, a linked server, and every desktop application.
 
 ## 9. Gap analysis: stackable-odbc-trino v0.4.0 against this spec
 
@@ -673,31 +713,36 @@ S-7, N-2.
 
 ### 9.2 Missing or wrong, by impact
 
+The word "smoke" and a check name in the Evidence column refer to the unattended Windows
+run (§5): that part of the row was observed on the released v0.4.0 binary. A row without
+one rests on the source alone.
+
 | Spec ID | Gap | Evidence | Effort |
 |---|---|---|---|
 | A-7, A-7b | No Kerberos at all: no SSPI, SPNEGO or GSSAPI code in driver, core or client. The client's auth type has Basic, JWT and OAuth2 only, so this is a new auth path in a third-party crate plus a Windows-only SSPI module. | `trino-rust-client` 0.13.0 `src/auth/mod.rs:17-21`; `stackable-odbc-trino:src/backend.rs:1416-1457` | Large |
-| O-7 | No block cursors: `SQL_ATTR_ROW_ARRAY_SIZE` other than 1 is substituted to 1 with `01S02`, `SQLSetPos` returns `HYC00` for every operation, `SQL_GD_BLOCK` is not claimed. Every application fetches row by row, which is the limit draft 2 held against trinodb and the opposite of N-3. | `stackable-odbc-core:src/ffi/stmt_attr.rs:718-738`, `stackable-odbc-core:src/ffi/cursor.rs:1135-1192`, `stackable-odbc-trino:src/backend/info.rs:404-409` | Large (core) |
-| F-12 | `SQLPrepare` stores the SQL and runs nothing; `SQLNumResultCols` before `SQLExecute` returns success with a count of 0, so a query looks like a statement without a result. No `DESCRIBE OUTPUT`. Breaks SSIS, MSDASQL linked servers, Access and any tool that describes before executing. | `stackable-odbc-trino:src/backend/execute.rs:321-324`, `stackable-odbc-trino:src/ffi_integration_tests.rs:2598` | Medium |
+| O-7 | No block cursors: `SQL_ATTR_ROW_ARRAY_SIZE` other than 1 is substituted to 1 with `01S02`, `SQLSetPos` returns `HYC00` for every operation, `SQL_GD_BLOCK` is not claimed. Every application fetches row by row, which is the limit draft 2 held against trinodb and the opposite of N-3. Observed, with one difference: under the Microsoft Driver Manager the substitution returns `SQL_SUCCESS_WITH_INFO` and no diagnostic record can be read; under unixODBC the record is `01S02`. | `stackable-odbc-core:src/ffi/stmt_attr.rs:718-738`, `stackable-odbc-core:src/ffi/cursor.rs:1135-1192`, `stackable-odbc-trino:src/backend/info.rs:404-409`; smoke `row-array-size`, `block-fetch`, `setpos`, `getdata-extensions` | Large (core) |
+| F-12 | `SQLPrepare` stores the SQL and runs nothing; `SQLNumResultCols` before `SQLExecute` returns success with a count of 0, so a query looks like a statement without a result. No `DESCRIBE OUTPUT`. Presumably breaks SSIS, linked servers, Access and any other tool that describes before executing; none of them was run. ADO over MSDASQL is not one of them: a prepared `ADODB.Command` with a bound parameter returned its row in the smoke run. | `stackable-odbc-trino:src/backend/execute.rs:321-324`, `stackable-odbc-trino:src/ffi_integration_tests.rs:2598`; smoke `prepare-metadata`, `prepare-on-server`, `prepared` | Medium |
 | A-5 | No OAuth2 client-credentials flow in the driver; the v0.3.0 OAuth is interactive and lives in the Power BI connector. Blocks unattended Gateway and Report Server refresh with OAuth. | `stackable-odbc-trino:src/backend/types/connect_params.rs` (key list), `stackable-odbc-trino:src/backend.rs:1416-1457` | Medium |
 | A-4, P-3 | The driver's browser flow is refused under `SQL_DRIVER_NOPROMPT`, which by the connector's own comments is how Power BI connects, so it serves only applications that prompt; v0.3.0 removed it from the connector and put the flow in M instead (§9.1). Which of the two v1 keeps is open (§6). | `stackable-odbc-trino:src/backend.rs:1434-1442`, `stackable-odbc-trino:connector/StackableTrinoODBC.pq:32-34` | Design question |
 | A-6 | No device-code flow. | same | Small |
-| O-2 | ODBC 2.x: `SQL_OV_ODBC2` is stored and echoed and changes no answer; the authors took the mapping to be the Driver Manager's, which holds for unixODBC and not for the Microsoft one (O-2). Unreleased core maps the date/time codes in catalog result sets only. | `stackable-odbc-core:src/types/odbc_version.rs:18-24` | Small to medium |
-| M-6 | Unbounded `varchar`, `json`, `array`, `map`, `row` report `SQL_NO_TOTAL` column size; no `DefaultVarcharLength`. Correct by the ODBC spec, but Excel, Access, SSIS and MSDASQL allocate from the reported size. | `stackable-odbc-trino:src/type_conversion.rs:462-486` | Small |
-| O-1 | `SQL_C_CHAR` is delivered as UTF-8 bytes regardless of the process code page. Non-ASCII text in ANSI applications (MS Query, Access, VBA, 32-bit ODBC apps) is mojibake unless the machine runs the UTF-8 code page. | `stackable-odbc-core:src/column_value.rs:237` | Medium |
-| S-2 | Parameters are rendered into the SQL text as literals on the client; no `EXECUTE ... USING` or `EXECUTE IMMEDIATE`. `SQL_ATTR_PARAMSET_SIZE` above 1 is substituted to 1. | `stackable-odbc-trino:src/backend/params.rs:1-6`, `stackable-odbc-core:src/ffi/stmt_attr.rs:753` | Medium |
-| S-4 | `SQLRowCount` is always -1, for DML too: the update count is never read. | `stackable-odbc-trino:src/backend/execute.rs:770-774` | Small |
-| S-6 | Closing a cursor with unfetched rows drains every remaining page instead of cancelling, so a preview that stops early waits for the whole result. | `stackable-odbc-trino:src/backend/execute.rs:776-780` | Small |
-| S-9 | `SQL_ATTR_MAX_ROWS` other than 0 is substituted to 0 with `01S02`; all rows are returned. | `stackable-odbc-core:src/ffi/stmt_attr.rs:763-785` | Small |
-| S-8 | Server warnings are not surfaced (no read of `warnings` found; absence by search only). | — | Small |
-| F-11 | `SQLTables` and `SQLColumns` query `information_schema` of one catalog, not `system.jdbc`; with a NULL or wildcard catalog only the session catalog is searched, and table types are hard-coded. Only the catalog and schema enumerations use `system.jdbc`. | `stackable-odbc-trino:src/backend/metadata.rs:81-101`, `stackable-odbc-trino:src/backend/metadata.rs:282-304` | Medium |
-| O-6 | `SQLCancelHandle` is not exported. | `stackable-odbc-core:src/function_id.rs:308-311` | Small |
+| O-2 | ODBC 2.x: `SQL_OV_ODBC2` is stored and echoed and changes no answer; the authors took the mapping to be the Driver Manager's. Observed, that holds for the codes `SQLDescribeCol` and `SQLColAttribute` report, under the Microsoft Driver Manager as under unixODBC. It does not hold for the result set of `SQLColumns`, where a date column's `DATA_TYPE` stays 91 under both, nor for the one SQLSTATE tried under the Microsoft one, which passed `HY000` through where unixODBC gave `S1000`. Unreleased core maps the date/time codes in catalog result sets. | `stackable-odbc-core:src/types/odbc_version.rs:18-24`; smoke `odbc2-type-codes`, `odbc2-colattribute-codes`, `odbc2-catalog-codes`, `odbc2-sqlstate` | Small |
+| M-6 | Unbounded `varchar`, `json`, `array`, `map`, `row`, and also `varbinary`, `uuid`, `ipaddress` and the intervals, have no column size: `SQLDescribeCol` reports 0 and, for the types tried, `SQL_DESC_LENGTH` reports `SQL_NO_TOTAL`; no `DefaultVarcharLength`. Those two answers are correct by the ODBC spec. `SQL_DESC_OCTET_LENGTH` is not: it multiplies the "no size" sentinel and reports 17179869180 (4294967295 for `varbinary`) where ODBC asks for `SQL_NO_TOTAL`. Observed through MSDASQL and ADO: executing a query that returns one such column fails with `E_FAIL` and an empty error collection (tried: `varchar`, `json`, `array`, `uuid`, `varbinary`). Integer, bigint, double, decimal, boolean, date and both timestamp types read, and so does `varchar(n)` for every n tried, 2048 and 1073741823 among them, so the missing size is what MSDASQL cannot take, and a `DefaultVarcharLength` of 2048 should cure it. A table with a `varchar` column without a length therefore fails before F-12 matters, and a linked server (W-10), which goes through MSDASQL, presumably fails too. Excel, Access and SSIS also allocate from the reported size; not observed. | `stackable-odbc-trino:src/type_conversion.rs:462-486`, `stackable-odbc-core:src/types/column_size.rs:88-94`, `stackable-odbc-core:src/types/col_attr.rs:396-398`; smoke `unbounded-size`, `unbounded-octet-length`, `type-table`, `column-*`, `length-*` | Small |
+| O-1 | `SQL_C_CHAR` is delivered as UTF-8 bytes regardless of the process code page. Non-ASCII text in ANSI applications (MS Query, Access, VBA, 32-bit ODBC apps) is mojibake unless the machine runs the UTF-8 code page. | `stackable-odbc-core:src/column_value.rs:237`; smoke `sql-c-char` | Medium |
+| S-2 | Parameters are rendered into the SQL text as literals on the client; no `EXECUTE ... USING` or `EXECUTE IMMEDIATE`. `SQL_ATTR_PARAMSET_SIZE` above 1 is substituted to 1. | `stackable-odbc-trino:src/backend/params.rs:1-6`, `stackable-odbc-core:src/ffi/stmt_attr.rs:753`; smoke `parameters`, `paramset-size` | Medium |
+| S-4 | `SQLRowCount` is always -1, for DML too: the update count is never read. | `stackable-odbc-trino:src/backend/execute.rs:770-774`; smoke `row-count` | Small |
+| S-6 | Closing a cursor with unfetched rows drains every remaining page instead of cancelling, so a preview that stops early waits for the whole result. | `stackable-odbc-trino:src/backend/execute.rs:776-780`; smoke `close-cursor` | Small |
+| S-9 | `SQL_ATTR_MAX_ROWS` other than 0 is substituted to 0 with `01S02`; all rows are returned. | `stackable-odbc-core:src/ffi/stmt_attr.rs:763-785`; smoke `max-rows` | Small |
+| S-8 | Server warnings are not surfaced: a statement Trino answers with a `REDUNDANT_ORDER_BY` warning returns `SQL_SUCCESS` and no diagnostic record. No read of `warnings` was found in source. | smoke `server-warning` | Small |
+| O-9 | A query error the server reports is posted as `HY000` with Trino's error code as the native error, unless it is a cancellation (`HY008`) or a refused permission (`28000`, and there the native code is lost). A syntax error, a missing table and a missing column are not `42000`, `42S02` and `42S22`, so an application that branches on SQLSTATE cannot tell them apart. Transport failures have states of their own (`08S01`, `HYT00`, `28000`). | `stackable-odbc-trino:src/backend.rs:371-460`; smoke `query-error-sqlstate` | Small |
+| F-11 | `SQLTables` and `SQLColumns` query `information_schema` of one catalog, not `system.jdbc`; with a NULL or wildcard catalog only the session catalog is searched, and table types are hard-coded. Only the catalog and schema enumerations use `system.jdbc`. | `stackable-odbc-trino:src/backend/metadata.rs:81-101`, `stackable-odbc-trino:src/backend/metadata.rs:282-304`; smoke `metadata-source`, `open-schema` | Medium |
+| O-6 | `SQLCancelHandle` is not exported. | `stackable-odbc-core:src/function_id.rs:308-311`; smoke `cancel-handle` | Small |
 | P-3, P-11 | Connector credential kinds are `UsernamePassword`, `Implicit` and, since v0.3.0, `OAuth`. No `Key` (JWT) and no `Windows`. The Service and Gateway path of the OAuth flow is untested upstream. | `stackable-odbc-trino:connector/StackableTrinoODBC.pq:526-532` | Medium |
 | P-4, P-6, P-7, P-8 | The connector has a required `Catalog` field (`stackable-odbc-trino:connector/StackableTrinoODBC.pq:112-115`, half of P-4); no lazy navigation beyond `Odbc.DataSource` defaults, no catalog regex filter, no native-query entry (their issue #19), no connection-string passthrough. Roles and session properties exist as typed options (that part of P-9). | `stackable-odbc-trino:connector/StackableTrinoODBC.pq` | Small each |
 | W-2, W-11 | No MSI; `install.bat` registers through `odbcconf`. No Authenticode signing ("The published binaries are unsigned"); their issue #20. `.mez` only, no signed `.pqx`. | `stackable-odbc-trino:.github/workflows/release.yaml:157`, `stackable-odbc-trino:packaging/windows/install.bat` | Medium |
-| W-1 | x64 only, cross-built with the GNU (MinGW) target. No 32-bit build, so 32-bit Excel, Access and MS Query cannot load it; no ARM64. Core's handle registry accounts for 32-bit pointers, but no 32-bit target is built or tested. | `stackable-odbc-trino:.github/workflows/release.yaml:78`, `stackable-odbc-core:src/handles/registry.rs:37` | Small to medium |
+| W-1 | x64 only, cross-built with the GNU (MinGW) target. No 32-bit build, so 32-bit Excel, Access and MS Query cannot load it; no ARM64. Core's handle registry accounts for 32-bit pointers, but no 32-bit target is built or tested. | `stackable-odbc-trino:.github/workflows/release.yaml:78`, `stackable-odbc-core:src/handles/registry.rs:37`; smoke `open-32` | Small to medium |
 | W-3 | `ConfigDSN` starts `powershell.exe -ExecutionPolicy Bypass` on a `configure-dsn.ps1` beside the DLL (WinForms) rather than showing a native dialog. Works; behaviour under an enforced execution policy is untested. | `stackable-odbc-trino:src/backend/setup.rs:284-285` | Medium to replace |
 | A-11 | DSN secrets are stored as plain registry values (Save off by default). No DPAPI. | `stackable-odbc-trino:packaging/windows/configure-dsn.ps1:771` | Small |
-| A-2 | Over plain `http` the password is dropped and the connection proceeds with the user name only; the application gets a log warning and no ODBC diagnostic, no refusal and no `AllowInsecurePassword`. | `stackable-odbc-trino:src/backend.rs:1645-1652` | Small |
+| A-2 | Over plain `http` the password is dropped and the connection proceeds with the user name only; the application gets a log warning and no ODBC diagnostic, no refusal and no `AllowInsecurePassword`. | `stackable-odbc-trino:src/backend.rs:1645-1652`; smoke `password-over-http` | Small |
 | C-7 | Logging is `ODBC_LOG_LEVEL`/`ODBC_LOG_FILE` environment variables only; no DSN or registry keys, no rotation; off by default, and to stderr when a level is set without a file. | `stackable-odbc-core:src/logging.rs:62-63` | Small |
 | F-2 | `GET nextUri` is retried on 502/503/504 and connect or timeout errors; the initial `POST` only on a connect error or 503, which is what F-2 asks. HTTP 429 with `Retry-After` is not handled for either. | `trino-rust-client` 0.13.0 `src/client/mod.rs:251-283` | Small |
 | F-7 | Response compression is never on: the HTTP client is built without gzip support. `DisableCompression` does send `Accept-Encoding: identity`. | `trino-rust-client` 0.13.0 `Cargo.toml` | Small |
@@ -709,7 +754,7 @@ S-7, N-2.
 | A-8 | mTLS from one PEM file only; no PKCS#12, no Windows certificate store (rustls cannot use CNG keys). | `trino-rust-client` 0.13.0 `src/ssl.rs:40-55` | Medium |
 | T-1 | A supplied `Certificate` replaces the platform roots in every verification mode. | `trino-rust-client` 0.13.0 `src/client/builder.rs:440-457` | Accept or switch stack |
 | N-5 | Tested against one Trino version (483). | `stackable-odbc-trino:integration-tests/stack/compose.yaml:19` | Small |
-| W-7, W-10 | No Tableau `.tdc`; linked servers untested (and blocked by F-12). | — | Small after F-12 |
+| W-7, W-10 | No Tableau `.tdc`; linked servers untested (and presumably blocked by M-6 and F-12). | — | Small after M-6 and F-12 |
 | Governance | Vendor org. The client is now a third-party crate from crates.io, so a protocol change such as Kerberos goes through a second upstream; core is still a git-tag dependency, not on crates.io. | `stackable-odbc-trino:Cargo.toml:41-48` | — |
 
 ### 9.3 What that means for the decision
@@ -735,8 +780,10 @@ To bring v0.4.0 to the §7 cut, every §9.2 row whose ID §7 keeps has to close.
 and Medium ones: block fetch (O-7), `DESCRIBE OUTPUT` (F-12), code-page conversion (O-1),
 server-side parameters (S-2), `system.jdbc` metadata (F-11), client credentials (A-5), the
 `Key` credential kind (P-3), an MSI with signing (W-2, W-11), a 32-bit target (W-1), a DSN
-dialog that does not start PowerShell (W-3), 2.x type codes (O-2), and Kerberos if it
-stays in v1 (A-7, §6). The Small ones: `DefaultVarcharLength` (M-6), update counts (S-4),
+dialog that does not start PowerShell (W-3), and Kerberos if it stays in v1 (A-7, §6).
+The Small ones: `DefaultVarcharLength` (M-6), which comes first because without it no
+plain `varchar` reads through MSDASQL, 2.x codes in catalog
+result sets and 2.x SQLSTATEs (O-2), SQLSTATEs for query errors (O-9), update counts (S-4),
 cancel on close (S-6), `SQL_ATTR_MAX_ROWS` (S-9), warnings (S-8), `SQLCancelHandle` (O-6),
 429 retry (F-2), compression (F-7), system proxy (F-8), the redirect key (F-9), a real
 `QueryTimeout` key (F-10), the authorization-user headers (F-3, F-4), the password over
@@ -744,6 +791,6 @@ cancel on close (S-6), `SQL_ATTR_MAX_ROWS` (S-9), warnings (S-8), `SQLCancelHand
 (C-4), lazy navigation and native query (P-4, P-7) and a second tested Trino version
 (N-5). And one decision, not work: which interactive OAuth flow v1 keeps (A-4, §6). That
 is more than the three months §7 allows for unless upstream does part of it, which is the
-reason to ask upstream before planning (§6). Before committing, run the §5 smoke tests
-against the unmodified v0.4.0 so that the failures listed here are observed, not inferred
-from source.
+reason to ask upstream before planning (§6). The unattended half of the §5 smoke tests
+has run against the unmodified v0.4.0 and bears out the rows it covers; before committing, run the
+desktop half, so that what Excel, Power BI and a Gateway do is observed too.

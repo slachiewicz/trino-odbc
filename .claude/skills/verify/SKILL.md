@@ -49,8 +49,11 @@ you added or changed:
 - A claim about ODBC, Windows or Power BI: find it on learn.microsoft.com. If you cannot,
   write "uncertain" next to the claim and list it in the §8 review log. An honest
   "uncertain" is worth more than a confident sentence from memory.
-- A claim that can only be observed on Windows (what Excel calls, what a Gateway does):
-  it stays "uncertain" until the §5 smoke run records it.
+- A claim about what the driver does through the Windows Driver Manager or MSDASQL: add a
+  check to `smoke/odbc_observe.py` or `smoke/windows/msdasql_observe.ps1`, push, read the
+  report in the `observe` job's log, and cite it as "smoke `check-name`".
+- A claim that needs a desktop application (what Excel calls, what a Gateway does): it
+  stays "uncertain" until a person has run it.
 
 Write evidence as `` `<upstream>:<path>:<line>` `` (or `<line>-<line>`), with the names
 from `upstreams.lock`, for example `` `trino:core/trino-grammar/src/main/antlr4/io/trino/grammar/sql/SqlBase.g4:286` ``.
