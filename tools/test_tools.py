@@ -39,6 +39,7 @@ Evidence `drv:src/a.rs:2`.
 """
 LOCK = {"drv": ("https://example.invalid/drv.git", "v1.0", "0" * 40, "-")}
 README = "Draft 3, 2027-01-01."
+LOCK_ASSETS = {"stackable-odbc-trino": ("https://example.invalid/drv.git", "v1.0", "0" * 40, "-")}
 
 
 class LintTest(unittest.TestCase):
@@ -106,6 +107,16 @@ class LintTest(unittest.TestCase):
     def test_readme_status_must_match(self):
         errors = self.lint(readme="Draft 2, 2026-09-18.")
         self.assertTrue(any("README.md: status" in e for e in errors), errors)
+
+
+    def test_smoke_assets_must_follow_the_pins(self):
+        sha = "a" * 64
+        good = f"driver https://example.invalid/releases/download/v1.0/drv.zip {sha}\n"
+        self.assertEqual(spec_lint.check_assets(good, LOCK_ASSETS), [])
+        stale = good.replace("/v1.0/", "/v0.9/")
+        self.assertTrue(any("not the v1.0 release" in e for e in spec_lint.check_assets(stale, LOCK_ASSETS)))
+        self.assertTrue(any("expected 'name url sha256'" in e
+                            for e in spec_lint.check_assets("driver https://x/y nothex\n", LOCK_ASSETS)))
 
 
 class DriftTest(unittest.TestCase):

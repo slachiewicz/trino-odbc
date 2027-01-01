@@ -13,6 +13,8 @@ Checks:
   tables     every table row has as many cells as its header
   pins       a heading that names a pinned upstream names the pinned ref, and
              README.md and SPEC.md agree on the draft number and date
+  assets     smoke/assets.lock downloads the driver and Trino releases that
+             upstreams.lock pins
 """
 
 import argparse
@@ -188,11 +190,32 @@ def check_pins(lines, lock, readme):
     return errors
 
 
-def lint(spec_text, lock, readme, upstream_root, strict=False):
+# smoke/assets.lock name -> the upstream whose pinned ref its URL must carry.
+ASSET_UPSTREAM = {"driver": "stackable-odbc-trino", "trino": "trino"}
+
+
+def check_assets(assets_text, lock):
+    """The smoke run must download the versions the spec describes."""
+    errors = []
+    for line in assets_text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) != 3 or not re.fullmatch(r"[0-9a-f]{64}", parts[2]):
+            errors.append(f"smoke/assets.lock: expected 'name url sha256', got: {line}")
+            continue
+        upstream = ASSET_UPSTREAM.get(parts[0])
+        if upstream in lock and f"/download/{lock[upstream][1]}/" not in parts[1]:
+            errors.append(f"smoke/assets.lock: {parts[0]} is not the {lock[upstream][1]} release "
+                          f"that upstreams.lock pins for {upstream}")
+    return errors
+
+
+def lint(spec_text, lock, readme, upstream_root, strict=False, assets=""):
     lines = spec_text.splitlines()
     errors = check_ids(lines) + check_sections(lines) + check_tables(lines)
     ev_errors, notes = check_evidence(lines, lock, upstream_root, strict)
-    errors += ev_errors + check_pins(lines, lock, readme)
+    errors += ev_errors + check_pins(lines, lock, readme) + check_assets(assets, lock)
     return errors, notes
 
 
@@ -201,10 +224,12 @@ def main():
     ap.add_argument("--strict", action="store_true",
                     help="fail when a cited upstream has not been fetched")
     args = ap.parse_args()
+    assets = ROOT / "smoke" / "assets.lock"
     errors, notes = lint((ROOT / "SPEC.md").read_text(),
                          read_lock(ROOT / "upstreams.lock"),
                          (ROOT / "README.md").read_text(),
-                         ROOT / ".upstream", args.strict)
+                         ROOT / ".upstream", args.strict,
+                         assets.read_text() if assets.exists() else "")
     for n in notes:
         print(f"note: {n}")
     for e in errors:
