@@ -73,7 +73,8 @@ each new claim. When an upstream releases, follow `.claude/skills/sync-upstream`
 - Upstream candidates: https://github.com/trinodb/trino-odbc,
   https://github.com/stackabletech/stackable-odbc-trino,
   https://github.com/stackabletech/stackable-odbc-core,
-  https://github.com/stackabletech/trino-rust-client (branch `stackable-main`).
+  https://github.com/nudibranches-tech/trino-rust-client (the client crate Stackable
+  uses from crates.io since v0.4.0; before that a fork at stackabletech/trino-rust-client).
 - Reference commercial driver: https://docs.starburst.io/clients/odbc/odbc-v3/index.html
 - The author maintains trinodb/trino-go-client; protocol lessons from it are cited in
   the spec as `trino-go-client #NNN`.
