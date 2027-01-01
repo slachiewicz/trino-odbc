@@ -14,17 +14,35 @@ Windows BI tools (Excel, Power BI Desktop and Gateway, Tableau, SSIS, Access) to
     (`T-`), SQL semantics (`S-`), ODBC surface and type mapping (§3.4, §3.6),
     connection parameters (§3.7), Windows integration (`W-`), Power BI connector (`P-`),
     non-functional (`N-`)
-  - §7 the version 1 cut
-  - §9 a source-level gap analysis of stackable-odbc-trino v0.1.2 against the spec
+  - §6 open decisions, §7 the version 1 cut
+  - §9 a source-level gap analysis of stackable-odbc-trino v0.4.0 against the spec
+- [`upstreams.lock`](upstreams.lock): the upstream sources the spec cites, pinned to a
+  commit each, so that every `<upstream>:<path>:<line>` citation can be re-read
+- [`tools/`](tools): `fetch-upstreams.sh` clones the pinned sources into `.upstream/`,
+  `spec_lint.py` checks IDs, references and citations, `upstream_drift.py` reports
+  upstream releases newer than the pins
 - [`AGENTS.md`](AGENTS.md): working rules for maintaining the spec
 
 ## Status
 
-Draft 2, 2026-09-18. The recorded default is to adopt the Stackable driver and contribute
-the gaps it has (Kerberos/SSPI, OAuth2 client credentials, `DESCRIBE OUTPUT`,
-`DefaultVarcharLength`, ANSI code-page conversion, 32-bit build, signed MSI). That becomes
-final after the driver has been run under Excel, Microsoft Query, an MSDASQL linked server
-and a Power BI Gateway; see `SPEC.md` §5 and §6.
+Draft 3, 2027-01-01. The recorded default is to adopt the Stackable driver and contribute
+the gaps it has. Draft 3 found that list longer than draft 2 did: besides Kerberos/SSPI,
+OAuth2 client credentials, `DefaultVarcharLength`, ANSI code-page conversion, a 32-bit
+build and a signed MSI, the driver fetches one row at a time and has no prepare-time
+metadata (`DESCRIBE OUTPUT`) and no update counts. The default becomes final after the
+driver has been run under Excel, Microsoft Query, an MSDASQL linked server and a Power BI
+Gateway, and after upstream has been asked whether it wants the contributions; see
+`SPEC.md` §6 and §9.3.
+
+## Checking the spec
+
+```bash
+tools/fetch-upstreams.sh
+```
+
+```bash
+python3 tools/spec_lint.py --strict
+```
 
 ## License
 
