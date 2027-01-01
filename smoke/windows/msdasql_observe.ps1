@@ -64,22 +64,27 @@ $columns = [ordered]@{
     'timestamp-tz'      = "SELECT TIMESTAMP '2026-01-02 03:04:05.678 Europe/Warsaw' AS c"
     'non-ascii'         = "SELECT '$text' AS c"
 }
-$unbounded = @('varchar-unbounded', 'json', 'array', 'uuid')
+# Types for which the driver reports no column size (SQLDescribeCol 0, SQL_DESC_LENGTH SQL_NO_TOTAL).
+$unsized = @('varchar-unbounded', 'json', 'array', 'uuid', 'varbinary')
 foreach ($name in $columns.Keys) {
-    $claim = ''
-    if ($unbounded -contains $name) { $claim = 'MSDASQL allocates from the reported column size, and the driver reports none' }
+    $sized = $unsized -notcontains $name
+    $claim = if ($sized) { 'a column with a size reads through MSDASQL' }
+             else { 'the driver reports no size for this type, and MSDASQL then fails the whole query' }
     try {
         $rs = $conn.Execute($columns[$name])
         $f = $rs.Fields.Item(0)
         $value = $f.Value
         if ($value -is [byte[]]) { $value = [BitConverter]::ToString($value) }
         $note = ''
-        if ($name -eq 'non-ascii') { $note = "; arrived intact: $($value -eq $text)" }
-        Record "column-$name" 'M-6' $claim "ADO type $($f.Type), DefinedSize $($f.DefinedSize), value '$value'$note"
+        $ok = $true
+        if ($name -eq 'non-ascii') { $ok = $value -eq $text; $note = "; arrived intact: $ok" }
+        $verdict = if ($sized -and $ok) { 'agrees' } else { 'DIFFERS' }
+        Record "column-$name" 'M-6' $claim "ADO type $($f.Type), DefinedSize $($f.DefinedSize), value '$value'$note" $verdict
         $rs.Close()
     } catch {
         $detail = foreach ($e in $conn.Errors) { "[$($e.SQLState)] native $($e.NativeError): $($e.Description)" }
-        Record "column-$name" 'M-6' $claim "failed: $($_.Exception.Message) $($detail -join ' | ')"
+        $verdict = if ($sized) { 'DIFFERS' } else { 'agrees' }
+        Record "column-$name" 'M-6' $claim "failed: $($_.Exception.Message) $($detail -join ' | ')" $verdict
         $conn.Errors.Clear()
     }
 }
