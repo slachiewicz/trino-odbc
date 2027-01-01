@@ -1,0 +1,10 @@
+# Upstream sources the spec cites, pinned so that evidence is reproducible.
+# tools/fetch-upstreams.sh clones each into .upstream/<name> (git-ignored).
+# Evidence in SPEC.md is written `<name>:<path>:<line>` against these commits;
+# tools/spec_lint.py resolves it. tools/upstream_drift.py reports newer releases.
+#
+# name                  url                                                     ref     commit                                    sparse paths (comma-separated, or - for a full clone)
+stackable-odbc-trino    https://github.com/stackabletech/stackable-odbc-trino.git v0.4.0  a7455cc8312e8993de0d5384dff385aeca4e7cf5  -
+stackable-odbc-core     https://github.com/stackabletech/stackable-odbc-core.git  v0.1.2  bf454e3027994ca165f8db248c710e23a7ea82ea  -
+trino-odbc              https://github.com/trinodb/trino-odbc.git                 v0.0.8  fe444504282fcf8c7b54ed65d9480e13aacfde3f  -
+trino                   https://github.com/trinodb/trino.git                      484     e2d50bb733e193607c44be84ad80ce2430ba1d01  core/trino-grammar,client/trino-client,client/trino-jdbc/src/main,core/trino-main/src/main/java/io/trino/server,core/trino-main/src/main/java/io/trino/execution,core/trino-main/src/main/java/io/trino/sql/rewrite,core/trino-main/src/main/java/io/trino/connector/system/jdbc,core/trino-main/src/main/java/io/trino/connector/informationschema,docs/src/main/sphinx
