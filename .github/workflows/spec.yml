@@ -1,0 +1,60 @@
+name: spec
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Fetch pinned upstream sources
+        run: tools/fetch-upstreams.sh
+      - name: Lint the spec
+        run: python3 tools/spec_lint.py --strict
+      - name: Test the tools
+        run: python3 -m unittest discover -s tools -p 'test_*.py'
+      - name: Report upstream drift
+        run: python3 tools/upstream_drift.py
+
+  # Weekly: open (or refresh) one issue when a pinned upstream has released.
+  drift:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Open or update the drift issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if python3 tools/upstream_drift.py --exit-code > drift.md; then
+            exit 0
+          fi
+          {
+            echo
+            echo "The spec describes these upstreams at the pinned version, so its"
+            echo "claims about them may be stale. Follow"
+            echo "\`.claude/skills/sync-upstream/SKILL.md\`."
+          } >> drift.md
+          number=$(gh issue list --state open --search 'Upstream drift in:title' \
+            --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --body-file drift.md
+          else
+            gh issue create --title 'Upstream drift' --body-file drift.md
+          fi
