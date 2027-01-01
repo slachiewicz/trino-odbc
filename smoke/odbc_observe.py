@@ -17,6 +17,7 @@ import json
 import sys
 import threading
 import time
+import urllib.request
 import uuid
 from ctypes import byref, c_short, c_ssize_t, c_size_t, c_int, c_void_p, c_ushort
 
@@ -41,7 +42,7 @@ SQL_DRIVER_NAME, SQL_DRIVER_VER, SQL_DBMS_VER, SQL_DRIVER_ODBC_VER = 6, 7, 18, 7
 SQL_TXN_CAPABLE, SQL_GETDATA_EXTENSIONS = 46, 81
 SQL_GD_BLOCK = 4
 SQL_API_SQLCANCELHANDLE = 1550
-SQL_DESC_DISPLAY_SIZE, SQL_DESC_LENGTH, SQL_DESC_OCTET_LENGTH = 6, 1003, 1013
+SQL_DESC_CONCISE_TYPE, SQL_DESC_DISPLAY_SIZE, SQL_DESC_LENGTH, SQL_DESC_OCTET_LENGTH = 2, 6, 1003, 1013
 
 NAMES = {0: "SQL_SUCCESS", 1: "SQL_SUCCESS_WITH_INFO", 100: "SQL_NO_DATA", -1: "SQL_ERROR",
          -2: "SQL_INVALID_HANDLE", 99: "SQL_NEED_DATA"}
@@ -213,14 +214,28 @@ def set_stmt_attr(stmt, attr, value):
 
 
 class Run:
-    def __init__(self, base):
+    def __init__(self, base, server="http://localhost:8080"):
         self.base = base
+        self.server = server
         self.results = []
         self.nonce = uuid.uuid4().hex[:8]
         self.observer = Connection(base, "smoke-observer")
 
     def source(self, name):
         return f"smoke-{name}-{self.nonce}"
+
+    def server_warnings(self, sql):
+        """The warning codes Trino returns for a statement, asked over its REST API."""
+        request = urllib.request.Request(f"{self.server}/v1/statement", data=sql.encode(),
+                                         headers={"X-Trino-User": "smoke", "X-Trino-Source": "smoke-observer"})
+        codes = set()
+        while True:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                page = json.load(response)
+            codes.update(w["warningCode"]["name"] for w in page.get("warnings", []))
+            if "nextUri" not in page:
+                return sorted(codes)
+            request = page["nextUri"]
 
     def server_saw(self, source, wait_for_end=False):
         """What the coordinator recorded for the queries one connection sent."""
@@ -450,11 +465,13 @@ def metadata_source(run):
 def warnings(run):
     conn = Connection(run.base, run.source("warn"))
     stmt = conn.stmt()
-    rc = execute(stmt, "SELECT a FROM (SELECT a FROM (VALUES 1, 2) AS t(a) ORDER BY a)")
+    sql = "SELECT a FROM (SELECT a FROM (VALUES 1, 2) AS t(a) ORDER BY a)"
+    warned = run.server_warnings(sql)
+    rc = execute(stmt, sql)
     found = diag(SQL_HANDLE_STMT, stmt.value) if rc == SQL_SUCCESS_WITH_INFO else []
     run.record("server-warning", "S-8", "server warnings are not surfaced",
-               f"a query Trino answers with a REDUNDANT_ORDER_BY warning -> {rc_name(rc)} {found}",
-               rc == SQL_SUCCESS)
+               f"Trino answers the statement with warnings {warned} over REST; through the driver it -> "
+               f"{rc_name(rc)} {found}", bool(warned) and rc == SQL_SUCCESS)
     conn.close()
 
 
@@ -469,6 +486,10 @@ def odbc2(run):
                "`SQLDescribeCol` into the 2.x codes 9 and 11",
                f"with SQL_ATTR_ODBC_VERSION = SQL_OV_ODBC2, SQLDescribeCol reports date as {types[0]} and "
                f"timestamp as {types[1]}", types == [9, 11])
+    concise = [col_attr(stmt, c, SQL_DESC_CONCISE_TYPE) for c in (1, 2)]
+    run.record("odbc2-colattribute-codes", "O-2", "",
+               f"with SQL_OV_ODBC2, SQLColAttribute(SQL_DESC_CONCISE_TYPE) reports date as {concise[0]} and "
+               f"timestamp as {concise[1]}", None)
     odbc.SQLFreeStmt(stmt, c_ushort(SQL_CLOSE))
     check(odbc.SQLColumnsW(stmt, wide("tpch"), c_short(SQL_NTS), wide("tiny"), c_short(SQL_NTS),
                            wide("orders"), c_short(SQL_NTS), wide("orderdate"), c_short(SQL_NTS)),
@@ -479,6 +500,17 @@ def odbc2(run):
                "for a date column",
                f"with SQL_OV_ODBC2, SQLColumns reports DATA_TYPE {data_type} for tpch.tiny.orders.orderdate",
                data_type == ["91"])
+    odbc.SQLFreeStmt(stmt, c_ushort(SQL_CLOSE))
+    rc2 = execute(stmt, "SELECT FROM")
+    state2 = states(SQL_HANDLE_STMT, stmt.value)
+    conn.close()
+    conn = Connection(run.base, run.source("odbc3"))
+    stmt = conn.stmt()
+    rc3 = execute(stmt, "SELECT FROM")
+    state3 = states(SQL_HANDLE_STMT, stmt.value)
+    run.record("odbc2-sqlstate", "O-2", "",
+               f"a syntax error -> {rc_name(rc3)} {state3} for an ODBC 3.x application and {rc_name(rc2)} {state2} "
+               "for an ODBC 2.x one (the 2.x state for a syntax error is 37000)", None)
     conn.close()
 
 
@@ -580,7 +612,7 @@ def main():
     args = parser.parse_args()
     base = (f"Driver={{{args.driver}}};Host={args.host};Port={args.port};Protocol=http;"
             "User=smoke;Catalog=memory;Schema=default")
-    run = Run(base)
+    run = Run(base, f"http://{args.host}:{args.port}")
     for check_id, req, fn in CHECKS:
         run.attempt(check_id, req, lambda fn=fn: fn(run))
     with open(args.out, "w", encoding="utf-8") as out:
