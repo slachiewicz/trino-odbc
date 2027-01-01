@@ -28,7 +28,7 @@ export PATH="$JAVA_HOME/bin:$PATH"
 
 # A throwaway authority and a certificate for localhost, made afresh for each run.
 etc="$work/$top/etc"
-key() { keytool "$@" -storetype PKCS12 -storepass changeit 2>/dev/null; }
+key() { keytool "$@" -storetype PKCS12 -storepass changeit; }
 key -genkeypair -keystore "$work/ca.p12" -alias ca -keyalg RSA -keysize 2048 -validity 2 \
   -dname "CN=trino-odbc smoke CA" -ext bc:c
 key -exportcert -keystore "$work/ca.p12" -alias ca -rfc > "$work/ca.pem"
@@ -39,6 +39,7 @@ key -certreq -keystore "$etc/server.p12" -alias server |
     -ext san=dns:localhost -ext eku=serverAuth > "$work/server.pem"
 key -importcert -keystore "$etc/server.p12" -alias ca -file "$work/ca.pem" -noprompt
 key -importcert -keystore "$etc/server.p12" -alias server -file "$work/server.pem" -noprompt
+rm "$work/ca.p12"  # nothing can be signed with it again
 
 # The launcher daemonises; the server log is $work/data/var/log/server.log.
 "$work/$top/bin/launcher" start

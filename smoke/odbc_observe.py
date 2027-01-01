@@ -14,6 +14,7 @@ Needs a Trino with the `memory` and `tpch` catalogs and no authentication.
 import argparse
 import ctypes
 import json
+import re
 import sys
 import threading
 import time
@@ -633,6 +634,18 @@ def password_over_http(run):
     conn.close()
 
 
+def untrusted_authority(run):
+    # Before smoke/windows/trust-ca.ps1 has run, nothing here knows the authority behind the HTTPS port.
+    base = re.sub(r"Port=\d+;Protocol=http;", "Port=8443;Protocol=https;", run.base)
+    try:
+        Connection(base, run.source("untrusted"), extra=";Password=smoke-password").close()
+        observed = "connected"
+    except Failed as failure:
+        observed = str(failure)
+    run.record("untrusted-authority", "T-2", "a certificate from an authority the system does not know is refused",
+               observed[:600], "08001" in observed and "UnknownIssuer" in observed)
+
+
 CHECKS = [("driver", "-", identity), ("block-cursor", "O-7", block_cursor), ("max-rows", "S-9", max_rows),
           ("prepare-metadata", "F-12", prepare_metadata), ("parameters", "S-2", parameters),
           ("row-count", "S-4", row_count), ("close-cursor", "S-6", close_cursor),
@@ -640,6 +653,7 @@ CHECKS = [("driver", "-", identity), ("block-cursor", "O-7", block_cursor), ("ma
           ("query-error-sqlstate", "O-9", sqlstates),
           ("odbc2-type-codes", "O-2", odbc2), ("sql-c-char", "O-1", ansi_text),
           ("type-table", "M-1..M-16", type_mapping), ("password-over-http", "A-2", password_over_http),
+          ("untrusted-authority", "T-2", untrusted_authority),
           ("cross-thread-cancel", "O-13, P-10", cross_thread_cancel)]
 
 

@@ -201,13 +201,17 @@ def check_smoke(lines, sources):
     prefixes = {name for name, end in shell if end == "$"}
     # In Python a family is written record("connector-fold-" + name, ...).
     python_prefixes = {name for name, plus in python if plus}
+    # Its members come from a table in the script: a dict key, the first item of a
+    # tuple on a line of its own, or the first argument of the function that makes the check.
+    members = set(re.findall(r"""^    \(?"([a-z0-9-]+)"[,:] |, \w+\("([a-z0-9-]+)", """, sources, re.M))
+    members = {a or b for a, b in members}
 
     def known(name):
         if name.endswith("-*"):
             return name[:-1] in prefixes | python_prefixes
         stem = re.sub(r"-(32|64)$", "", name)
-        return (name in python_ids or stem in exact or any(stem.startswith(p) for p in prefixes)
-                or any(name.startswith(p) and f'"{name[len(p):]}"' in sources for p in python_prefixes))
+        return (name in python_ids or name in members or stem in exact or any(stem.startswith(p) for p in prefixes)
+                or any(name.startswith(p) and name[len(p):] in members for p in python_prefixes))
 
     errors = []
     for i, line in enumerate(lines):

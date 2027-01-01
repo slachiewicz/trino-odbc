@@ -19,7 +19,7 @@ here yet; the deliverable so far is `SPEC.md`.
 - Next step, the part that needs a person: install Stackable v0.4.0 and run it under
   Excel, Microsoft Query, an MSDASQL linked server and a Power BI Gateway; record what
   fails. The part that does not is the unattended Windows run in `smoke/` (§5): it
-  installs the released driver on a hosted Windows runner and compares it with §9.2. Its
+  installs the released driver on a hosted Windows runner and compares it with §9. Its
   Power BI connector runs there too, in Microsoft's `PQTest.exe`, which is not Desktop.
 
 ## Working rules for this repo
@@ -57,7 +57,7 @@ python3 tools/upstream_drift.py                   # upstream releases newer than
 
 `.github/workflows/windows-smoke.yml` runs on a pull request that touches `smoke/`,
 `upstreams.lock` or the workflow, and on demand. It fails when the driver does something
-other than what a check says §9.2 claims. That is a finding, not a flaky test: read the
+other than what a check says §9 claims. That is a finding, not a flaky test: read the
 report in the job log, decide whether the spec or the check is wrong, and correct that
 one. Never loosen a check only to make it pass. The ODBC half also runs on Linux:
 `smoke/start-trino.sh`, the driver's Linux build in `odbcinst.ini`, then
