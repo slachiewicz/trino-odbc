@@ -189,12 +189,13 @@ def anonymous_without_user(run, pq):
                "before Trino is asked", str(got), not got.passed and NO_PROPERTIES in got.message and not got.sql)
 
 
-def navigation(name, claim, steps, wanted):
+def navigation(name, claim, steps, wanted, reads_tables):
     def check(run, pq):
         got = pq.evaluate(name, f'Table.SelectColumns(Source{steps}, {{"Name"}})', catalog="tpch")
         run.record("connector-" + name, "P-4", claim,
                    f"{sorted(filter(None, values(got, 'Name')))} {got.message}; all SQL: {' ;; '.join(got.sql)[:900]}",
-                   got.passed and wanted <= set(values(got, "Name")))
+                   got.passed and wanted <= set(values(got, "Name"))
+                   and any(s.endswith("FROM information_schema.tables") for s in got.sql) == reads_tables)
     return check
 
 
@@ -298,9 +299,12 @@ def microsecond_filter(run, pq):
 
 
 def long_text(run, pq):
-    got = pq.evaluate("long", f'Table.TransformColumns(T("{SUITE_TABLE}")[[long]], {{{{"long", Text.Length}}}})')
-    run.record("connector-long-text", "M-6", "a 40000-character `varchar` value arrives whole", str(got),
-               got.passed and values(got, "long") == [40000, 40000])
+    # Measured here: the engine folds Text.Length, and then no long value is fetched.
+    got = pq.evaluate("long", f'T("{SUITE_TABLE}")[[long]]')
+    lengths = [len(v or "") for v in values(got, "long")]
+    run.record("connector-long-text", "M-6", "a 40000-character `varchar` value arrives whole",
+               f"lengths {lengths} {got.message[:400]}; SQL: {' ;; '.join(got.data_sql)}",
+               got.passed and values(got, "long") == ["x" * 40000] * 2)
 
 
 def other_catalog(run, pq):
@@ -349,13 +353,14 @@ CHECKS = [
     ("connector-test-connection-anonymous", "P-11", test_connection_anonymous),
     ("connector-anonymous-no-user", "P-3", anonymous_without_user),
     ("connector-catalogs", "P-4", navigation(
-        "catalogs", "the navigator opens on every catalog, not only the one in the required `Catalog` field",
-        "", {"memory", "system", "tpch"})),
+        "catalogs", "the navigator opens on every catalog, not only the one in the required `Catalog` field, "
+        "and reads no table names", "", {"memory", "system", "tpch"}, False)),
     ("connector-schemas", "P-4", navigation(
-        "schemas", "expanding a catalog lists its schemas", '{[Name = "tpch"]}[Data]', {"tiny", "sf1"})),
+        "schemas", "expanding the connection's catalog lists its schemas by reading all its table names",
+        '{[Name = "tpch"]}[Data]', {"tiny", "sf1"}, True)),
     ("connector-tables", "P-4", navigation(
         "tables", "expanding a schema lists its tables",
-        '{[Name = "tpch"]}[Data]{[Name = "tiny"]}[Data]', {"nation", "orders"})),
+        '{[Name = "tpch"]}[Data]{[Name = "tiny"]}[Data]', {"nation", "orders"}, True)),
     ("connector-other-catalog", "P-4, F-11", other_catalog),
     ("connector-noprompt", "A-4, P-3", prompt_mode),
     *[("connector-read-" + c, "M-6", read_column(c))

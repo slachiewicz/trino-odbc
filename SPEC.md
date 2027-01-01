@@ -439,7 +439,7 @@ ID"; a Trino connector starts as a `.mez` in the Custom Connectors folder (needs
   on `localhost` (observed 2027-01-01, WSL 3.0.5; whether GitHub supports WSL on
   hosted runners is uncertain, so the image can change under it).
 - The unattended Windows run, `.github/workflows/windows-smoke.yml` with its checks in
-  `smoke/`, needs no desktop application and takes about four minutes. It installs the
+  `smoke/`, needs no desktop application and takes about three minutes. It installs the
   released driver with the release's own `install.bat`, then observes it in three ways:
   through the Windows Driver Manager, calling the ODBC API from Python `ctypes` and asking
   the coordinator's `system.runtime.queries` what SQL arrived; through MSDASQL and ADO
@@ -563,6 +563,8 @@ Scorecard, `SQLBrowseConnect` and `ConfigDriverW`.
 - https://learn.microsoft.com/en-us/power-query/handling-gateway-support
 - https://learn.microsoft.com/en-us/power-query/odbc-parameters
 - https://learn.microsoft.com/en-us/power-query/sdk-tools/pqtest-overview
+- Power Query SDK tools 2.160.2 from NuGet (`Microsoft.PowerQuery.SdkTools`): the PQTest
+  manual and the licence in the package, read 2027-01-01
 - https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-behind-the-scenes
 - https://github.com/rustls/rustls-platform-verifier (README)
 - https://signpath.org/terms and https://learn.microsoft.com/en-us/azure/trusted-signing/quickstart
@@ -657,8 +659,16 @@ what was run), the octet-length error in M-6, and checks that could agree for th
 reason: any failure counted as the expected one, and a missing result file went
 unnoticed. Both were corrected and the run repeated; the run cited above is the repeat.
 
+The Power BI connector joined that run later the same day, under PQTest. It settled the
+`SQL_DRIVER_NOPROMPT` question (§6, for the mashup engine, not for Desktop) and corrected
+two rows: the `Catalog` field does not scope the navigator (P-4), and `TestConnection`
+exists but fails with an anonymous credential and never uses `http` (P-3, P-11). P-2 is a
+new gap row, for timestamps with microseconds. The first version of the long-value check
+agreed for the wrong reason, because the engine folded the length into SQL; it now
+measures the value that arrived.
+
 Not run against a driver build: the rest of §9.1, the §9.2 rows without a smoke check,
-the connector, a linked server, and every desktop application.
+the connector's OAuth sign-in, a linked server, and every desktop application.
 
 ## 9. Gap analysis: stackable-odbc-trino v0.4.0 against this spec
 
@@ -705,7 +715,15 @@ it got wrong is listed in §8.
   (`stackable-odbc-trino:connector/StackableTrinoODBC.pq:374-391`; the comment on line 68
   still says the opposite); OAuth2 sign-in in M since v0.3.0 (authorization code with
   PKCE, redirect to `oauth.powerbi.com`, verified by its authors in Desktop against
-  Keycloak only); a `TestConnection` handler; a folding contract test.
+  Keycloak only); a `TestConnection` handler; a folding contract test. Observed under
+  PQTest (§5): a password over HTTPS, with the certificate checked against the Windows
+  store (smoke `connector-password`, `connector-certificate`); P-2 folding of filters on
+  numbers, text, dates, timestamps to the millisecond, decimals, booleans and `time`, of
+  `IN`, prefix, group, sum, inner join, top-N, skip and distinct, each with the right rows
+  (smoke `connector-fold-*`, `connector-time-filter`). The connector refuses on purpose to
+  compare a `time` column with a datetime, which is how its authors say Power BI writes a
+  time slicer (`stackable-odbc-trino:connector/StackableTrinoODBC.pq:354-367`; smoke
+  `connector-time-slicer`).
 - Non-functional: N-1 (Rust, fuzzing), N-7 (SBOM, `cargo audit`, attestations), N-8.
 
 Exported, bodies not read in this pass: `SQLDescribeParam` through `DESCRIBE INPUT`
@@ -729,7 +747,7 @@ one rests on the source alone.
 | A-4, P-3 | The driver's browser flow is refused under `SQL_DRIVER_NOPROMPT`, which is how the mashup engine connects (observed under PQTest; the connector's own comments say the same of Power BI), so it serves only applications that prompt; v0.3.0 removed it from the connector and put the flow in M instead (§9.1). Which of the two v1 keeps is open (§6). | `stackable-odbc-trino:src/backend.rs:1434-1442`, `stackable-odbc-trino:connector/StackableTrinoODBC.pq:32-34`; smoke `connector-noprompt` | Design question |
 | A-6 | No device-code flow. | same | Small |
 | O-2 | ODBC 2.x: `SQL_OV_ODBC2` is stored and echoed and changes no answer; the authors took the mapping to be the Driver Manager's. Observed, that holds for the codes `SQLDescribeCol` and `SQLColAttribute` report, under the Microsoft Driver Manager as under unixODBC. It does not hold for the result set of `SQLColumns`, where a date column's `DATA_TYPE` stays 91 under both, nor for the one SQLSTATE tried under the Microsoft one, which passed `HY000` through where unixODBC gave `S1000`. Unreleased core maps the date/time codes in catalog result sets. | `stackable-odbc-core:src/types/odbc_version.rs:18-24`; smoke `odbc2-type-codes`, `odbc2-colattribute-codes`, `odbc2-catalog-codes`, `odbc2-sqlstate` | Small |
-| M-6 | Unbounded `varchar`, `json`, `array`, `map`, `row`, and also `varbinary`, `uuid`, `ipaddress` and the intervals, have no column size: `SQLDescribeCol` reports 0 and, for the types tried, `SQL_DESC_LENGTH` reports `SQL_NO_TOTAL`; no `DefaultVarcharLength`. Those two answers are correct by the ODBC spec. `SQL_DESC_OCTET_LENGTH` is not: it multiplies the "no size" sentinel and reports 17179869180 (4294967295 for `varbinary`) where ODBC asks for `SQL_NO_TOTAL`. Observed through MSDASQL and ADO: executing a query that returns one such column fails with `E_FAIL` and an empty error collection (tried: `varchar`, `json`, `array`, `uuid`, `varbinary`). Integer, bigint, double, decimal, boolean, date and both timestamp types read, and so does `varchar(n)` for every n tried, 2048 and 1073741823 among them, so the missing size is what MSDASQL cannot take, and a `DefaultVarcharLength` of 2048 should cure it. A table with a `varchar` column without a length therefore fails before F-12 matters, and a linked server (W-10), which goes through MSDASQL, presumably fails too. Excel, Access and SSIS also allocate from the reported size; not observed. | `stackable-odbc-trino:src/type_conversion.rs:462-486`, `stackable-odbc-core:src/types/column_size.rs:88-94`, `stackable-odbc-core:src/types/col_attr.rs:396-398`; smoke `unbounded-size`, `unbounded-octet-length`, `type-table`, `column-*`, `length-*` | Small |
+| M-6 | Unbounded `varchar`, `json`, `array`, `map`, `row`, and also `varbinary`, `uuid`, `ipaddress` and the intervals, have no column size: `SQLDescribeCol` reports 0 and, for the types tried, `SQL_DESC_LENGTH` reports `SQL_NO_TOTAL`; no `DefaultVarcharLength`. Those two answers are correct by the ODBC spec. `SQL_DESC_OCTET_LENGTH` is not: it multiplies the "no size" sentinel and reports 17179869180 (4294967295 for `varbinary`) where ODBC asks for `SQL_NO_TOTAL`. Observed through MSDASQL and ADO: executing a query that returns one such column fails with `E_FAIL` and an empty error collection (tried: `varchar`, `json`, `array`, `uuid`, `varbinary`). Integer, bigint, double, decimal, boolean, date and both timestamp types read, and so does `varchar(n)` for every n tried, 2048 and 1073741823 among them, so the missing size is what MSDASQL cannot take (the mashup engine under PQTest can: every type tried read, a 40000-character value whole), and a `DefaultVarcharLength` of 2048 should cure it. A table with a `varchar` column without a length therefore fails before F-12 matters, and a linked server (W-10), which goes through MSDASQL, presumably fails too. Excel, Access and SSIS also allocate from the reported size; not observed. | `stackable-odbc-trino:src/type_conversion.rs:462-486`, `stackable-odbc-core:src/types/column_size.rs:88-94`, `stackable-odbc-core:src/types/col_attr.rs:396-398`; smoke `unbounded-size`, `unbounded-octet-length`, `type-table`, `column-*`, `length-*`, `connector-read-*`, `connector-long-text` | Small |
 | O-1 | `SQL_C_CHAR` is delivered as UTF-8 bytes regardless of the process code page. Non-ASCII text in ANSI applications (MS Query, Access, VBA, 32-bit ODBC apps) is mojibake unless the machine runs the UTF-8 code page. | `stackable-odbc-core:src/column_value.rs:237`; smoke `sql-c-char` | Medium |
 | S-2 | Parameters are rendered into the SQL text as literals on the client; no `EXECUTE ... USING` or `EXECUTE IMMEDIATE`. `SQL_ATTR_PARAMSET_SIZE` above 1 is substituted to 1. | `stackable-odbc-trino:src/backend/params.rs:1-6`, `stackable-odbc-core:src/ffi/stmt_attr.rs:753`; smoke `parameters`, `paramset-size` | Medium |
 | S-4 | `SQLRowCount` is always -1, for DML too: the update count is never read. | `stackable-odbc-trino:src/backend/execute.rs:770-774`; smoke `row-count` | Small |
@@ -740,7 +758,8 @@ one rests on the source alone.
 | F-11 | `SQLTables` and `SQLColumns` query `information_schema` of one catalog, not `system.jdbc`; with a NULL or wildcard catalog only the session catalog is searched, and table types are hard-coded. Only the catalog and schema enumerations use `system.jdbc`. | `stackable-odbc-trino:src/backend/metadata.rs:81-101`, `stackable-odbc-trino:src/backend/metadata.rs:282-304`; smoke `metadata-source`, `open-schema` | Medium |
 | O-6 | `SQLCancelHandle` is not exported. | `stackable-odbc-core:src/function_id.rs:308-311`; smoke `cancel-handle` | Small |
 | P-3, P-11 | Connector credential kinds are `UsernamePassword`, `Implicit` and, since v0.3.0, `OAuth`. No `Key` (JWT) and no `Windows`. The Service and Gateway path of the OAuth flow is untested upstream. An anonymous credential works only when the `User` argument is given: without one the connector hands over an empty credential record, which the engine refuses ("No properties were defined") before Trino is asked. `TestConnection` passes the server, port, catalog and OAuth fields and nothing else, so it fails with every anonymous credential, and it always uses `https`, so it cannot test a source that needs `Protocol=http`. With a password over HTTPS it succeeds. | `stackable-odbc-trino:connector/StackableTrinoODBC.pq:526-532`, `stackable-odbc-trino:connector/StackableTrinoODBC.pq:305-314`, `stackable-odbc-trino:connector/StackableTrinoODBC.pq:499-522`; smoke `connector-info`, `connector-anonymous-no-user`, `connector-test-connection`, `connector-test-connection-anonymous` | Medium |
-| P-4, P-6, P-7, P-8 | The connector has a required `Catalog` field (`stackable-odbc-trino:connector/StackableTrinoODBC.pq:112-115`, half of P-4); no lazy navigation beyond `Odbc.DataSource` defaults, no catalog regex filter, no native-query entry (their issue #19), no connection-string passthrough. Roles and session properties exist as typed options (that part of P-9). | `stackable-odbc-trino:connector/StackableTrinoODBC.pq` | Small each |
+| P-2 | An equality filter on a timestamp with microseconds folds and silently finds no row. The connector writes the constant as `CAST('… 03:04:05.6789010' as TIMESTAMP)`, and in Trino `TIMESTAMP` is `timestamp(3)`, so the value is rounded to milliseconds before the comparison; its comment that Trino takes the precision from the digits does not hold for a cast. Range filters get the same rounded bound. Every `timestamp(6)` column is exposed. `TIMESTAMP(7)` in the cast finds the row, and Trino still reduces it to a plain comparison on the column (tried in SQL against Trino 484). The `TIME` constant is cast the same way; not run with a fraction. The other folding steps tried are right (§9.1). | `stackable-odbc-trino:connector/StackableTrinoODBC.pq:455-467`, `trino:docs/src/main/sphinx/language/types.md:694`; smoke `connector-microsecond-filter`, `connector-fold-filter-timestamp-fraction` | Small |
+| P-4, P-6, P-7, P-8 | The connector's `Catalog` field is required (`stackable-odbc-trino:connector/StackableTrinoODBC.pq:112-115`) and does not scope the tree, so it is not the half of P-4 it looks like. Observed: the navigator opens on every catalog of the server, and that step is lazy (one read of `system.jdbc.catalogs`). Expanding the connection's catalog reads the names of all its tables to list the schemas. Expanding any other catalog shows nothing, because the driver answers a table lookup without a catalog from the session catalog (F-11). No catalog regex filter, no native-query entry (their issue #19; `Value.NativeQuery` is refused), no connection-string passthrough. Roles and session properties exist as typed options (that part of P-9); two session properties in one option both reached Trino. | `stackable-odbc-trino:connector/StackableTrinoODBC.pq:479`, `stackable-odbc-trino:src/backend/metadata.rs:94-107`; smoke `connector-catalogs`, `connector-schemas`, `connector-other-catalog`, `connector-native-query`, `connector-session-properties` | Small each |
 | W-2, W-11 | No MSI; `install.bat` registers through `odbcconf`. No Authenticode signing ("The published binaries are unsigned"); their issue #20. `.mez` only, no signed `.pqx`. | `stackable-odbc-trino:.github/workflows/release.yaml:157`, `stackable-odbc-trino:packaging/windows/install.bat` | Medium |
 | W-1 | x64 only, cross-built with the GNU (MinGW) target. No 32-bit build, so 32-bit Excel, Access and MS Query cannot load it; no ARM64. Core's handle registry accounts for 32-bit pointers, but no 32-bit target is built or tested. | `stackable-odbc-trino:.github/workflows/release.yaml:78`, `stackable-odbc-core:src/handles/registry.rs:37`; smoke `open-32` | Small to medium |
 | W-3 | `ConfigDSN` starts `powershell.exe -ExecutionPolicy Bypass` on a `configure-dsn.ps1` beside the DLL (WinForms) rather than showing a native dialog. Works; behaviour under an enforced execution policy is untested. | `stackable-odbc-trino:src/backend/setup.rs:284-285` | Medium to replace |
@@ -785,13 +804,14 @@ server-side parameters (S-2), `system.jdbc` metadata (F-11), client credentials 
 `Key` credential kind (P-3), an MSI with signing (W-2, W-11), a 32-bit target (W-1), a DSN
 dialog that does not start PowerShell (W-3), and Kerberos if it stays in v1 (A-7, §6).
 The Small ones: `DefaultVarcharLength` (M-6), which comes first because without it no
-plain `varchar` reads through MSDASQL, 2.x codes in catalog
+plain `varchar` reads through MSDASQL, the connector's timestamp constant (P-2), which
+returns wrong results without an error, 2.x codes in catalog
 result sets and 2.x SQLSTATEs (O-2), SQLSTATEs for query errors (O-9), update counts (S-4),
 cancel on close (S-6), `SQL_ATTR_MAX_ROWS` (S-9), warnings (S-8), `SQLCancelHandle` (O-6),
 429 retry (F-2), compression (F-7), system proxy (F-8), the redirect key (F-9), a real
 `QueryTimeout` key (F-10), the authorization-user headers (F-3, F-4), the password over
 `http` (A-2), machine-scope secret storage (A-11), logging keys (C-7), the behaviour keys
-(C-4), lazy navigation and native query (P-4, P-7) and a second tested Trino version
+(C-4), catalog-scoped navigation and native query (P-4, P-7) and a second tested Trino version
 (N-5). And one decision, not work: which interactive OAuth flow v1 keeps (A-4, §6). That
 is more than the three months §7 allows for unless upstream does part of it, which is the
 reason to ask upstream before planning (§6). The unattended half of the §5 smoke tests

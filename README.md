@@ -22,8 +22,8 @@ Windows BI tools (Excel, Power BI Desktop and Gateway, Tableau, SSIS, Access) to
   `spec_lint.py` checks IDs, references and citations, `upstream_drift.py` reports
   upstream releases newer than the pins
 - [`smoke/`](smoke): an unattended run of the released Stackable driver on a hosted
-  Windows runner, against Trino in WSL, that compares what the driver does with what §9.2
-  says; the [workflow](.github/workflows/windows-smoke.yml) runs it on pull requests
+  Windows runner, against Trino in WSL, that compares what the driver and its Power BI
+  connector do with what §9 says; the [workflow](.github/workflows/windows-smoke.yml) runs it on pull requests
 - [`AGENTS.md`](AGENTS.md): working rules for maintaining the spec, for people and for
   coding agents; [`.claude/`](.claude) holds two agent skills (`verify`,
   `sync-upstream`) and a session-start script that fetches the pinned sources

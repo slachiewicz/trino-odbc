@@ -19,7 +19,8 @@ here yet; the deliverable so far is `SPEC.md`.
 - Next step, the part that needs a person: install Stackable v0.4.0 and run it under
   Excel, Microsoft Query, an MSDASQL linked server and a Power BI Gateway; record what
   fails. The part that does not is the unattended Windows run in `smoke/` (§5): it
-  installs the released driver on a hosted Windows runner and compares it with §9.2.
+  installs the released driver on a hosted Windows runner and compares it with §9.2. Its
+  Power BI connector runs there too, in Microsoft's `PQTest.exe`, which is not Desktop.
 
 ## Working rules for this repo
 

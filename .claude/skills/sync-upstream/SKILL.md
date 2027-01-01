@@ -26,7 +26,8 @@ Edit the upstream's line in `upstreams.lock`: the new tag and the commit it poin
 (`git ls-remote <url> 'refs/tags/<tag>^{}'`, or the plain tag line for a lightweight
 tag). For the Stackable driver or Trino, move `smoke/assets.lock` too: the new release's
 URL and the SHA-256 of the file (Stackable publishes `sha256sums.txt`; check it against
-your own download). Then:
+your own download). The `pqtest` line there follows Microsoft's releases, not an upstream;
+move it only on purpose, and re-read the licence in the new package. Then:
 
 ```bash
 tools/fetch-upstreams.sh
