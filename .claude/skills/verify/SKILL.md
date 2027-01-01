@@ -51,7 +51,9 @@ you added or changed:
   "uncertain" is worth more than a confident sentence from memory.
 - A claim about what the driver does through the Windows Driver Manager or MSDASQL: add a
   check to `smoke/odbc_observe.py` or `smoke/windows/msdasql_observe.ps1`, push, read the
-  report in the `observe` job's log, and cite it as "smoke `check-name`".
+  report in the `observe` job's log, and cite it as "smoke `check-name`". For the Power BI
+  connector the file is `smoke/connector_observe.py`; look at the SQL it reports, because
+  the engine may fold the very step that was meant to measure something.
 - A claim that needs a desktop application (what Excel calls, what a Gateway does): it
   stays "uncertain" until a person has run it.
 
