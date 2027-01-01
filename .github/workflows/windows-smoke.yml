@@ -2,8 +2,10 @@ name: windows-smoke
 
 # Runs the pinned driver release on a hosted Windows runner, through the
 # Windows Driver Manager and MSDASQL, against a Trino inside WSL, and compares
-# what it does with what SPEC.md section 9.2 says it does. No desktop
-# application is involved; Excel, Power BI and the Gateway still need a person.
+# what it does with what SPEC.md section 9.2 says it does. The Power BI
+# connector runs in PQTest.exe, Microsoft's command-line test host for it. No
+# desktop application is involved; Excel, Power BI and the Gateway still need a
+# person.
 on:
   workflow_dispatch:
   pull_request:
@@ -48,6 +50,10 @@ jobs:
         run: >
           & "$env:WINDIR\SysWOW64\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass
           -File smoke/windows/msdasql_observe.ps1 -TrinoHost $env:TRINO_HOST -Out results/msdasql-32.json
+      - name: Install PQTest
+        run: smoke/windows/install-pqtest.ps1
+      - name: Observe the Power BI connector through PQTest
+        run: python smoke/connector_observe.py --host $env:TRINO_HOST --mez $env:CONNECTOR --out results/connector.json
       - name: Report
         if: always()
         run: python smoke/report.py results --out results/observations.md
@@ -60,4 +66,4 @@ jobs:
           name: windows-smoke-results
           path: results/
       - name: Fail when an observation differs from the spec
-        run: python smoke/report.py results --fail-on-difference --require odbc,msdasql-64,msdasql-32 > $null
+        run: python smoke/report.py results --fail-on-difference --require odbc,msdasql-64,msdasql-32,connector > $null

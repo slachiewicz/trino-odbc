@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""Observe the Power BI connector through PQTest.exe, without Power BI.
+
+PQTest evaluates a Power Query expression with the engine Power BI embeds and
+the connector under test. Each check runs one expression, looks at the rows
+that came back, and asks the coordinator which SQL arrived. Folding checks run
+with --failOnFoldingFailure, which fails a query DirectQuery would refuse.
+Windows only; needs PQTest.exe from the Power Query SDK tools, and a Trino with
+the `memory` and `tpch` catalogs and no authentication.
+
+  python smoke/connector_observe.py --pqtest PQTest.exe --mez StackableTrinoODBC.mez --out connector.json
+"""
+
+import argparse
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from odbc_observe import RUNNING, Run
+
+KIND = "StackableTrinoODBC"
+NOT_FOLDED = "fold the expression"  # "We couldn't fold the expression to the data source."
+SUITE_TABLE = "pq"
+WORKERS = 3  # evaluations at a time; each starts a PQTest and an engine process
+
+# One row per value a filter below looks for, and one that it must leave out.
+SETUP = [
+    f"DROP TABLE IF EXISTS memory.default.{SUITE_TABLE}",
+    f"""CREATE TABLE memory.default.{SUITE_TABLE} AS SELECT * FROM (VALUES
+      (1, CAST('O''Brien' AS varchar), CAST('x' AS varchar(10)), DATE '2026-01-02',
+       TIMESTAMP '2026-01-02 03:04:05.678', TIMESTAMP '2026-01-02 03:04:05.678901',
+       TIMESTAMP '2026-01-02 03:04:05.678 Europe/Warsaw', TIME '03:04:05', CAST(1.50 AS decimal(10,2)),
+       DOUBLE '1.5', true, JSON '{{"a":1}}', ARRAY[1, 2], UUID '12151fd2-7586-11e9-8f9e-2a86e4085a59', X'0102'),
+      (2, CAST('Zażółć' AS varchar), CAST('y' AS varchar(10)), DATE '2026-02-03',
+       TIMESTAMP '2026-02-03 04:05:06.789', TIMESTAMP '2026-02-03 04:05:06.789012',
+       TIMESTAMP '2026-02-03 04:05:06.789 Europe/Warsaw', TIME '04:05:06', CAST(2.50 AS decimal(10,2)),
+       DOUBLE '2.5', false, JSON '{{"a":2}}', ARRAY[3], UUID '22151fd2-7586-11e9-8f9e-2a86e4085a59', X'0304')
+      ) AS t (id, text, short, d, ts3, ts6, tstz, t, amount, dbl, flag, js, arr, uid, bin)""",
+]
+
+
+class PQTest:
+    def __init__(self, exe, mez, host, port, run, work):
+        self.exe, self.mez, self.host, self.port, self.run, self.work = exe, mez, host, port, run, work
+        self.observer_lock = threading.Lock()
+
+    def call(self, command, *args, env=None):
+        done = subprocess.run([self.exe, command, "--extension", self.mez, *args], capture_output=True,
+                              timeout=300, env={**os.environ, **(env or {})})
+        text = done.stdout.decode("utf-8-sig", "replace").strip()
+        try:
+            return json.loads(text)
+        except ValueError:
+            error = done.stderr.decode("utf-8", "replace").strip()
+            raise RuntimeError(f"{command} exited with {done.returncode}: {text[:400]} {error[:400]}") from None
+
+    def source(self, name, catalog, options="", user='"smoke"'):
+        return (f'{KIND}.Contents("{self.host}", {self.port}, "{catalog}", null, {user}, "http", '
+                f'[Source = "{self.run.source("pq-" + name)}"{options}])')
+
+    def file(self, name, query):
+        path = self.work / f"{name}.query.pq"
+        path.write_text(query, encoding="utf-8")
+        return str(path)
+
+    def evaluate(self, name, body, catalog="memory", schema="default", options="", fold=False, env=None):
+        """Run `body`, an M expression over `T`, a function from table name to table."""
+        query = (f"let\n    Source = {self.source(name, catalog, options)},\n"
+                 f'    T = (name) => Source{{[Name = "{schema}"]}}[Data]{{[Name = name]}}[Data]\nin\n    {body}\n')
+        args = ["--queryFile", self.file(name, query)] + (["--failOnFoldingFailure"] if fold else [])
+        result = self.call("run-test", *args, env=env)
+        result = result[0] if isinstance(result, list) else result
+        for _ in range(40):
+            with self.observer_lock:  # one ODBC connection, several worker threads
+                queries = self.run.queries(self.run.source("pq-" + name))
+            # PQTest has exited, so every query it caused is in the list; some may not have ended.
+            if not any(q[1] in RUNNING for q in queries):
+                break
+            time.sleep(0.5)
+        return Evaluation(result, queries)
+
+
+class Evaluation:
+    def __init__(self, result, queries):
+        self.passed = result.get("Status") == "Passed"
+        self.rows = result.get("Output") or []
+        self.message = "" if self.passed else json.dumps(result.get("Details"), ensure_ascii=False)
+        self.sql = [re.sub(r"\s+", " ", q[0]) for q in queries]
+        # Metadata lookups and the connect-time probe are not what the expression asked for.
+        self.data_sql = [s for s in self.sql if "information_schema" not in s and "system.jdbc" not in s
+                         and "version()" not in s]
+        self.failed_sql = [q for q in queries if q[1] == "FAILED"]
+
+    def __str__(self):
+        outcome = f"{len(self.rows)} rows: {json.dumps(self.rows, ensure_ascii=False)[:300]}" if self.passed \
+            else f"failed: {self.message[:400]}"
+        errors = "".join(f"; Trino refused it with {q[2]}" for q in self.failed_sql)
+        return f"{outcome}; SQL: {' ;; '.join(self.data_sql)[:900] or 'none'}{errors}"
+
+
+def values(evaluation, column):
+    return [row.get(column) for row in evaluation.rows]
+
+
+def connector_loads(run, pq):
+    info = pq.call("info")
+    info = info[0] if isinstance(info, list) else info
+    kinds = sorted(a["Kind"] for s in info["DataSources"] for a in s["AuthenticationInfos"])
+    run.record("connector-info", "P-3", "credential kinds are `UsernamePassword`, `Implicit` and `OAuth`",
+               f"{info['Name']} {info['Version']}, load error {info['ErrorStatus']}, credential kinds {kinds}; "
+               f"members {json.dumps(info['Members'])[:500]}",
+               info["ErrorStatus"] is None and len(kinds) == 3 and {"UsernamePassword"} < set(kinds)
+               and "Key" not in kinds and "Windows" not in kinds)
+
+
+def credential(run, pq):
+    path = pq.file("credential", pq.source("credential", "memory"))
+    other = pq.file("credential-tpch", pq.source("credential", "tpch"))
+    for query in (path, other):
+        answer = pq.call("set-credential", "--queryFile", query, "--authenticationKind", "Anonymous")
+        if answer.get("Status") != "Success":
+            raise RuntimeError(f"set-credential: {answer}")
+    run.record("connector-credential", "P-3", "", f"anonymous credential stored: {json.dumps(answer)}", None)
+
+
+def test_connection(run, pq):
+    answer = pq.call("test-connection", "--queryFile", pq.file("credential", pq.source("credential", "memory")))
+    run.record("connector-test-connection", "P-11", "", json.dumps(answer, ensure_ascii=False)[:900], None)
+
+
+def schemas(run, pq):
+    got = pq.evaluate("navigation", 'Table.SelectColumns(Source, {"Name"})', catalog="tpch")
+    run.record("connector-schemas", "P-4", "opening the navigator lists the schemas of one catalog",
+               str(got), got.passed and "tiny" in values(got, "Name"))
+
+def tables(run, pq):
+    got = pq.evaluate("tables", 'Table.SelectColumns(Source{[Name = "tiny"]}[Data], {"Name"})', catalog="tpch")
+    run.record("connector-tables", "P-4", "expanding a schema lists its tables",
+               str(got), got.passed and {"nation", "orders"} <= set(values(got, "Name")))
+
+
+def prompt_mode(run, pq):
+    log = pq.work / "driver.log"
+    got = pq.evaluate("prompt", 'Table.FirstN(T("nation"), 1)', catalog="tpch", schema="tiny",
+                      env={"ODBC_LOG_LEVEL": "debug", "ODBC_LOG_FILE": str(log)})
+    lines = [line for line in log.read_text(encoding="utf-8", errors="replace").splitlines()
+             if "completion" in line.lower()] if log.exists() else []
+    modes = sorted({m for line in lines for m in re.findall(r"completion=(?:Some\()?(\w+)", line)})
+    run.record("connector-noprompt", "A-4, P-3", "the engine connects with `SQL_DRIVER_NOPROMPT`",
+               f"DriverCompletion values the driver logged: {modes}; evaluation passed: {got.passed}",
+               modes == ["NoPrompt"])
+
+
+WANTED = {"text": "O'Brien", "short": "x", "amount": 1.5, "dbl": 1.5, "flag": True}
+
+
+def read_column(column):
+    def check(run, pq):
+        got = pq.evaluate(f"read-{column}", f'Table.SelectColumns(T("{SUITE_TABLE}"), {{"{column}"}})')
+        run.record("connector-read-" + column, "M-6", "the column reads through the connector", str(got),
+                   got.passed and len(got.rows) == 2
+                   and (column not in WANTED or WANTED[column] in values(got, column)))
+    return check
+
+
+# name, expression, catalog and schema, what the SQL must contain, what the rows must satisfy
+FOLDS = [
+    ("filter-number", 'Table.SelectRows(T("nation"), each [nationkey] = 6)', "tpch.tiny", r"where",
+     lambda e: values(e, "name") == ["FRANCE"]),
+    ("filter-text", 'Table.SelectRows(T("nation"), each [name] = "FRANCE")', "tpch.tiny", r"where",
+     lambda e: values(e, "name") == ["FRANCE"]),
+    ("filter-in", 'Table.SelectRows(T("nation"), each List.Contains({"FRANCE", "CHINA"}, [name]))', "tpch.tiny", r"where",
+     lambda e: sorted(values(e, "name")) == ["CHINA", "FRANCE"]),
+    ("filter-prefix", 'Table.SelectRows(T("nation"), each Text.StartsWith([name], "UNITED"))', "tpch.tiny", r"where",
+     lambda e: len(e.rows) == 2),
+    ("filter-unsized-text", 'Table.SelectRows(T("pq"), each [text] = "O\'Brien")[[id]]', "memory.default", r"where",
+     lambda e: values(e, "id") == [1]),
+    ("filter-date", 'Table.SelectRows(T("pq"), each [d] = #date(2026, 1, 2))[[id]]', "memory.default", r"where",
+     lambda e: values(e, "id") == [1]),
+    ("filter-timestamp", 'Table.SelectRows(T("pq"), each [ts3] >= #datetime(2026, 2, 1, 0, 0, 0))[[id]]',
+     "memory.default", r"where", lambda e: values(e, "id") == [2]),
+    ("filter-timestamp-fraction", 'Table.SelectRows(T("pq"), each [ts3] = #datetime(2026, 1, 2, 3, 4, 5.678))[[id]]',
+     "memory.default", r"where", lambda e: values(e, "id") == [1]),
+    ("filter-decimal", 'Table.SelectRows(T("pq"), each [amount] = 1.5)[[id]]', "memory.default", r"where",
+     lambda e: values(e, "id") == [1]),
+    ("filter-boolean", 'Table.SelectRows(T("pq"), each [flag] = true)[[id]]', "memory.default", r"where",
+     lambda e: values(e, "id") == [1]),
+    ("group", 'Table.Group(T("nation"), {"regionkey"}, {{"n", each Table.RowCount(_), Int64.Type}})', "tpch.tiny",
+     r"group by", lambda e: sorted(values(e, "n")) == [5] * 5),
+    ("sum", 'Table.Group(T("orders"), {"orderstatus"}, {{"s", each List.Sum([totalprice]), type number}})',
+     "tpch.tiny", r"sum\(.*group by", lambda e: len(e.rows) == 3),
+    ("join", 'Table.Join(T("nation")[[nationkey], [name], [regionkey]], "regionkey", '
+             'Table.RenameColumns(T("region")[[regionkey], [name]], {{"regionkey", "rk"}, {"name", "region"}}), "rk", '
+             'JoinKind.Inner)', "tpch.tiny", r"join", lambda e: len(e.rows) == 25),
+    ("top", 'Table.FirstN(Table.Sort(T("nation"), {{"name", Order.Ascending}}), 3)', "tpch.tiny",
+     r"order by.*limit 3", lambda e: values(e, "name") == ["ALGERIA", "ARGENTINA", "BRAZIL"]),
+    ("skip", 'Table.FirstN(Table.Skip(Table.Sort(T("nation"), {{"name", Order.Ascending}}), 2), 3)', "tpch.tiny",
+     r"offset 2 limit 3", lambda e: values(e, "name") == ["BRAZIL", "CANADA", "CHINA"]),
+    ("distinct", 'Table.Distinct(T("nation")[[regionkey]])', "tpch.tiny", r"distinct|group by",
+     lambda e: len(e.rows) == 5),
+]
+
+
+def fold(name, body, where, shape, right):
+    def check(run, pq):
+        got = pq.evaluate(f"fold-{name}", body, *where.split("."), fold=True)
+        folded = any(re.search(shape, s, re.I) for s in got.data_sql)
+        run.record("connector-fold-" + name, "P-2", "this step folds to SQL that Trino runs, with the right rows",
+                   str(got), got.passed and folded and right(got))
+    return check
+
+
+def time_filter(run, pq):
+    got = pq.evaluate("fold-time", f'Table.SelectRows(T("{SUITE_TABLE}"), each [t] = #time(3, 4, 5))[[id]]', fold=True)
+    run.record("connector-time-filter", "P-2", "a filter on a `time` column is refused, not answered with no rows",
+               str(got), not got.passed and NOT_FOLDED in got.message)
+
+
+def not_foldable(run, pq):
+    """The control: without it, a PQTest that ignores the option would make every fold pass."""
+    got = pq.evaluate("control", 'Table.SelectRows(T("nation"), each Text.Reverse([name]) = "ECNARF")',
+                      "tpch", "tiny", fold=True)
+    run.record("connector-fold-control", "P-2", "an expression with no SQL counterpart is refused in folding mode",
+               str(got), not got.passed and NOT_FOLDED in got.message)
+
+
+def native_query(run, pq):
+    got = pq.evaluate("native", 'Value.NativeQuery(Source, "SELECT 42 AS answer")')
+    run.record("connector-native-query", "P-7", "no native-query entry", str(got), None)
+
+
+def options(run, pq):
+    got = pq.evaluate("session", 'Table.FirstN(T("nation"), 1)', "tpch", "tiny",
+                      options=', SessionProperties = "query_max_run_time:11m;join_reordering_strategy:NONE"')
+    with pq.observer_lock:
+        seen = run.observer.run("SELECT query_id FROM system.runtime.queries "
+                                f"WHERE source = '{run.source('pq-session')}' ORDER BY created DESC LIMIT 1")
+    applied = run.session_properties(seen[0][0]) if seen else {}
+    run.record("connector-session-properties", "P-9", "session properties are typed options, and all pairs apply",
+               f"Trino ran the query with {applied}", got.passed and applied ==
+               {"query_max_run_time": "11m", "join_reordering_strategy": "NONE"})
+
+
+# These store the credential every other check uses, so they run first and in order.
+FIRST = [
+    ("connector-info", "P-3", connector_loads),
+    ("connector-credential", "P-3", credential),
+]
+CHECKS = [
+    ("connector-test-connection", "P-11", test_connection),
+    ("connector-schemas", "P-4", schemas),
+    ("connector-tables", "P-4", tables),
+    ("connector-noprompt", "A-4, P-3", prompt_mode),
+    *[("connector-read-" + c, "M-6", read_column(c))
+      for c in ("text", "short", "d", "ts3", "ts6", "tstz", "t", "amount", "dbl", "flag", "js", "arr", "uid", "bin")],
+    ("connector-fold-control", "P-2", not_foldable),
+    *[("connector-fold-" + f[0], "P-2", fold(*f)) for f in FOLDS],
+    ("connector-time-filter", "P-2", time_filter),
+    ("connector-native-query", "P-7", native_query),
+    ("connector-session-properties", "P-9", options),
+]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--pqtest", default=os.environ.get("PQTEST", "PQTest.exe"))
+    parser.add_argument("--mez", required=True)
+    parser.add_argument("--driver", default="stackable_odbc_trino")
+    parser.add_argument("--host", default="localhost")
+    parser.add_argument("--port", default="8080")
+    parser.add_argument("--out", default="connector.json")
+    args = parser.parse_args()
+    base = (f"Driver={{{args.driver}}};Host={args.host};Port={args.port};Protocol=http;"
+            "User=smoke;Catalog=memory;Schema=default")
+    run = Run(base, f"http://{args.host}:{args.port}")
+    for sql in SETUP:
+        run.observer.run(sql)
+    with tempfile.TemporaryDirectory() as work:
+        pq = PQTest(args.pqtest, args.mez, args.host, args.port, run, pathlib.Path(work))
+        for check_id, req, fn in FIRST:
+            run.attempt(check_id, req, lambda fn=fn: fn(run, pq))
+        with ThreadPoolExecutor(WORKERS) as pool:
+            for check_id, req, fn in CHECKS:
+                pool.submit(run.attempt, check_id, req, lambda fn=fn: fn(run, pq))
+    order = [c[0] for c in FIRST + CHECKS]
+    run.results.sort(key=lambda r: order.index(r["id"]))
+    with open(args.out, "w", encoding="utf-8") as out:
+        json.dump({"suite": "connector", "platform": sys.platform, "results": run.results}, out,
+                  indent=1, ensure_ascii=False)
+    for r in run.results:
+        print(f"{r['verdict']:8} {r['req']:12} {r['id']}: {r['observed'][:300]}".encode("ascii", "backslashreplace").decode())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

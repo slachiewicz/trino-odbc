@@ -213,6 +213,9 @@ def set_stmt_attr(stmt, attr, value):
     return rc, found, now.value
 
 
+RUNNING = ("QUEUED", "PLANNING", "STARTING", "RUNNING", "FINISHING", "DISPATCHING", "WAITING_FOR_RESOURCES")
+
+
 class Run:
     def __init__(self, base, server="http://localhost:8080"):
         self.base = base
@@ -237,16 +240,23 @@ class Run:
                 return sorted(codes)
             request = page["nextUri"]
 
+    def session_properties(self, query_id):
+        """The system session properties Trino ran a query with, from its query-info endpoint."""
+        request = urllib.request.Request(f"{self.server}/v1/query/{query_id}", headers={"X-Trino-User": "smoke"})
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return json.load(response)["session"]["systemProperties"]
+
+    def queries(self, source):
+        """What the coordinator has recorded so far for the queries one connection sent."""
+        return self.observer.run("SELECT query, state, coalesce(error_code, '') FROM system.runtime.queries "
+                                 f"WHERE source = '{source}' ORDER BY created")
+
     def server_saw(self, source, wait_for_end=False):
-        """What the coordinator recorded for the queries one connection sent."""
-        sql = ("SELECT query, state, coalesce(error_code, '') FROM system.runtime.queries "
-               f"WHERE source = '{source}' ORDER BY created")
+        """The same, once there is something to see, or once every query has ended."""
         rows = []
         for _ in range(40):
-            rows = self.observer.run(sql)
-            if rows and not (wait_for_end and any(r[1] in ("QUEUED", "PLANNING", "STARTING", "RUNNING",
-                                                           "FINISHING", "DISPATCHING", "WAITING_FOR_RESOURCES")
-                                                  for r in rows)):
+            rows = self.queries(source)
+            if rows and not (wait_for_end and any(r[1] in RUNNING for r in rows)):
                 break
             time.sleep(0.5)
         return rows
