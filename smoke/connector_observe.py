@@ -317,8 +317,8 @@ def time_slicer(run, pq):
 
 def bigint_filter(run, pq):
     got = pq.evaluate("bigint", f'Table.SelectRows(T("{SUITE_TABLE}"), each [big] = 9007199254740993)[[id]]', fold=True)
-    run.record("connector-bigint-filter", "P-2", "an equality filter on a bigint above 2^53 also matches its neighbour",
-               str(got), got.passed and sorted(values(got, "id")) == [1, 2])
+    run.record("connector-bigint-filter", "P-2", "an equality filter on a bigint above 2^53 does not match its neighbour",
+               str(got), got.passed and values(got, "id") == [2])
 
 
 def microsecond_filter(run, pq):
