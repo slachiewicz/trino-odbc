@@ -119,6 +119,16 @@ class LintTest(unittest.TestCase):
                             for e in spec_lint.check_assets("driver https://x/y nothex\n", LOCK_ASSETS)))
 
 
+    def test_cited_smoke_checks_must_exist(self):
+        sources = """run.record("row-count", "S-4")\nRecord 'open' 'W-1'\nRecord "column-$name" 'M-6'"""
+        self.assertEqual(spec_lint.check_smoke(["x; smoke `row-count`, `open-32`, `column-*` | Small"], sources), [])
+        errors = spec_lint.check_smoke(["smoke `row-count`, `row-cont`"], sources)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("`row-cont`", errors[0])
+        for bad in ("smoke `*`", "smoke `agrees`", "smoke `row-count-64`", "smoke `row-count` and `nope`"):
+            self.assertEqual(len(spec_lint.check_smoke([bad], sources + "\nx = 'agrees'")), 1, bad)
+
+
 class DriftTest(unittest.TestCase):
     def test_newest_ignores_prereleases_and_orders_numerically(self):
         self.assertEqual(upstream_drift.newest(["v0.9.0", "v0.10.0", "v0.11.0-rc1"]), "v0.10.0")

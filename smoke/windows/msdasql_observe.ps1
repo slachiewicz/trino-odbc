@@ -9,6 +9,7 @@ param(
     [string]$Driver = 'stackable_odbc_trino',
     [Parameter(Mandatory = $true)][string]$Out
 )
+$ErrorActionPreference = 'Stop'
 $bits = [IntPtr]::Size * 8
 $results = New-Object System.Collections.ArrayList
 
@@ -18,7 +19,7 @@ function Record([string]$id, [string]$req, [string]$claim, [string]$observed, [s
 function Attempt([string]$id, [string]$req, [scriptblock]$body) {
     try { & $body } catch {
         $detail = foreach ($e in $conn.Errors) { "[$($e.SQLState)] native $($e.NativeError): $($e.Description)" }
-        Record $id $req '' "failed: $($_.Exception.Message) $($detail -join ' | ')" 'info'
+        Record $id $req '' "failed: $($_.Exception.Message) $($detail -join ' | ')" 'ERROR'
         $conn.Errors.Clear()
     }
 }
@@ -34,59 +35,106 @@ $claim = 'x64 only: no 32-bit build, so a 32-bit application cannot load the dri
 try {
     $conn.Open($cs)
 } catch {
-    $verdict = if ($bits -eq 32) { 'agrees' } else { 'ERROR' }
+    # Only "no such driver" confirms the claim; any other failure is a broken run.
+    $absent = $_.Exception.Message -match 'IM002|Data source name not found'
+    $verdict = if ($bits -eq 32 -and $absent) { 'agrees' } else { 'ERROR' }
     Record 'open' 'W-1' $claim "a $bits-bit process: ADODB.Connection.Open failed: $($_.Exception.Message)" $verdict
     Save
     exit 0
 }
-$verdict = if ($bits -eq 32) { 'DIFFERS' } else { 'info' }
+$verdict = if ($bits -eq 32) { 'DIFFERS' } else { 'agrees' }
 Record 'open' 'W-1' $claim "a $bits-bit process opened the connection; provider $($conn.Provider), ADO $($conn.Version)" $verdict
 
 # "Zazolc" with its Polish letters, spelled as code points so that this file stays
 # ASCII: Windows PowerShell 5.1 reads a script without a byte-order mark as ANSI.
 $text = 'Za' + [char]0x017C + [char]0x00F3 + [char]0x0142 + [char]0x0107
 
-# One query per type, so that a type MSDASQL cannot take does not hide the others.
-$columns = [ordered]@{
-    'integer'           = 'SELECT 1 AS c'
-    'bigint'            = 'SELECT CAST(1 AS bigint) AS c'
-    'double'            = 'SELECT CAST(1.5 AS double) AS c'
-    'decimal'           = 'SELECT CAST(1.5 AS decimal(10,2)) AS c'
-    'boolean'           = 'SELECT true AS c'
-    'varchar-10'        = "SELECT CAST('x' AS varchar(10)) AS c"
-    'varchar-unbounded' = "SELECT CAST('x' AS varchar) AS c"
-    'json'              = "SELECT JSON '{""a"":1}' AS c"
-    'array'             = 'SELECT ARRAY[1, 2] AS c'
-    'uuid'              = "SELECT UUID '12151fd2-7586-11e9-8f9e-2a86e4085a59' AS c"
-    'varbinary'         = 'SELECT X''0102'' AS c'
-    'date'              = "SELECT DATE '2026-01-02' AS c"
-    'timestamp'         = "SELECT TIMESTAMP '2026-01-02 03:04:05.678' AS c"
-    'timestamp-tz'      = "SELECT TIMESTAMP '2026-01-02 03:04:05.678 Europe/Warsaw' AS c"
-    'non-ascii'         = "SELECT '$text' AS c"
+# What Trino itself says to a statement: '' when it succeeds, else the error name.
+function Ask-Trino([string]$sql) {
+    $page = Invoke-RestMethod -Method Post -Uri "http://${TrinoHost}:$Port/v1/statement" -Body $sql `
+        -Headers @{ 'X-Trino-User' = 'smoke' } -UseBasicParsing
+    while ($page.PSObject.Properties['nextUri']) { $page = Invoke-RestMethod -Uri $page.nextUri -UseBasicParsing }
+    if ($page.PSObject.Properties['error']) { return $page.error.errorName }
+    return ''
 }
-# Types for which the driver reports no column size (SQLDescribeCol 0, SQL_DESC_LENGTH SQL_NO_TOTAL).
-$unsized = @('varchar-unbounded', 'json', 'array', 'uuid', 'varbinary')
-foreach ($name in $columns.Keys) {
-    $sized = $unsized -notcontains $name
-    $claim = if ($sized) { 'a column with a size reads through MSDASQL' }
-             else { 'the driver reports no size for this type, and MSDASQL then fails the whole query' }
+
+# Run one query and read its only column; says at which step it failed.
+function Read-One([string]$sql) {
+    $r = @{ step = 'Execute'; message = ''; errors = 0; value = $null; type = 0; size = 0 }
     try {
-        $rs = $conn.Execute($columns[$name])
+        $rs = $conn.Execute($sql)
+        $r.step = 'Fields.Item'
         $f = $rs.Fields.Item(0)
-        $value = $f.Value
-        if ($value -is [byte[]]) { $value = [BitConverter]::ToString($value) }
-        $note = ''
-        $ok = $true
-        if ($name -eq 'non-ascii') { $ok = $value -eq $text; $note = "; arrived intact: $ok" }
-        $verdict = if ($sized -and $ok) { 'agrees' } else { 'DIFFERS' }
-        Record "column-$name" 'M-6' $claim "ADO type $($f.Type), DefinedSize $($f.DefinedSize), value '$value'$note" $verdict
+        $r.type = $f.Type
+        $r.size = $f.DefinedSize
+        $r.step = 'Value'
+        $r.value = $f.Value
+        $r.step = 'done'
         $rs.Close()
     } catch {
+        $r.message = $_.Exception.Message
+        $r.errors = $conn.Errors.Count
         $detail = foreach ($e in $conn.Errors) { "[$($e.SQLState)] native $($e.NativeError): $($e.Description)" }
-        $verdict = if ($sized) { 'DIFFERS' } else { 'agrees' }
-        Record "column-$name" 'M-6' $claim "failed: $($_.Exception.Message) $($detail -join ' | ')" $verdict
+        if ($detail) { $r.message += " $($detail -join ' | ')" }
         $conn.Errors.Clear()
     }
+    return $r
+}
+
+# One query per type, so that a type MSDASQL cannot take does not hide the others.
+# Name, statement, and the value expected from PowerShell's culture-invariant formatting.
+$sizedTypes = @(
+    @('integer',      'SELECT 1 AS c', '1'),
+    @('bigint',       'SELECT CAST(1 AS bigint) AS c', '1'),
+    @('double',       'SELECT CAST(1.5 AS double) AS c', '1.5'),
+    @('decimal',      'SELECT CAST(1.5 AS decimal(10,2)) AS c', '1.50'),
+    @('boolean',      'SELECT true AS c', 'True'),
+    @('varchar-10',   "SELECT CAST('x' AS varchar(10)) AS c", 'x'),
+    @('varchar-2048', "SELECT CAST('x' AS varchar(2048)) AS c", 'x'),
+    @('date',         "SELECT DATE '2026-01-02' AS c", '01/02/2026 00:00:00'),
+    @('timestamp',    "SELECT TIMESTAMP '2026-01-02 03:04:05.678' AS c", '01/02/2026 03:04:05'),
+    @('timestamp-tz', "SELECT TIMESTAMP '2026-01-02 03:04:05.678 Europe/Warsaw' AS c", '01/02/2026 02:04:05'),
+    @('non-ascii',    "SELECT '$text' AS c", $text)
+)
+foreach ($t in $sizedTypes) {
+    $r = Read-One $t[1]
+    $intact = $r.step -eq 'done' -and "$($r.value)" -ceq $t[2]
+    $verdict = if ($intact) { 'agrees' } else { 'DIFFERS' }
+    $seen = if ($r.step -eq 'done') { "ADO type $($r.type), DefinedSize $($r.size), value '$($r.value)'; as expected: $intact" }
+            else { "failed at $($r.step): $($r.message)" }
+    Record "column-$($t[0])" 'M-6' 'a column with a size reads through MSDASQL' $seen $verdict
+}
+
+# Types for which the driver reports no column size (SQLDescribeCol 0, SQL_DESC_LENGTH
+# SQL_NO_TOTAL). A failure confirms the claim only when it is the bare E_FAIL, Trino
+# accepts the same statement over REST, and the connection still works afterwards.
+$unsizedTypes = @(
+    @('varchar-unbounded', "SELECT CAST('x' AS varchar) AS c"),
+    @('json',              "SELECT JSON '{""a"":1}' AS c"),
+    @('array',             'SELECT ARRAY[1, 2] AS c'),
+    @('uuid',              "SELECT UUID '12151fd2-7586-11e9-8f9e-2a86e4085a59' AS c"),
+    @('varbinary',         "SELECT X'0102' AS c")
+)
+foreach ($t in $unsizedTypes) {
+    $r = Read-One $t[1]
+    $trino = Ask-Trino $t[1]
+    $after = Read-One 'SELECT 1 AS c'
+    $sound = $trino -eq '' -and $after.step -eq 'done'
+    $verdict = if ($r.step -eq 'done') { 'DIFFERS' }
+               elseif ($sound -and $r.errors -eq 0 -and $r.message -match '0x80004005') { 'agrees' }
+               else { 'ERROR' }
+    $seen = if ($r.step -eq 'done') { "ADO type $($r.type), DefinedSize $($r.size), value '$($r.value)'" }
+            else { "failed at $($r.step): $($r.message); ADO errors: $($r.errors); over REST Trino answers '$(if ($trino) { $trino } else { 'ok' })'; next query on the connection: $($after.step)" }
+    Record "column-$($t[0])" 'M-6' 'the driver reports no size for this type, and MSDASQL fails on it' $seen $verdict
+}
+
+# Is it the missing size that MSDASQL cannot take, or the 17 GB octet length the driver
+# computes for such a column? These declare a size and grow towards that octet length.
+foreach ($n in 1000000, 500000000, 1073741823) {
+    $r = Read-One "SELECT CAST('x' AS varchar($n)) AS c"
+    $seen = if ($r.step -eq 'done') { "ADO type $($r.type), DefinedSize $($r.size), value '$($r.value)'" }
+            else { "failed at $($r.step): $($r.message)" }
+    Record "length-$n" 'M-6' '' "varchar($n): $seen"
 }
 
 Attempt 'prepared' 'F-12' {
@@ -96,8 +144,9 @@ Attempt 'prepared' 'F-12' {
     $cmd.Prepared = $true
     [void]$cmd.Parameters.Append($cmd.CreateParameter('p', 3, 1, 4, 42))
     $rs = $cmd.Execute()
-    Record 'prepared' 'F-12' 'a tool that prepares before it executes gets no result-set metadata' `
-        "a prepared ADODB.Command with one integer parameter returned '$($rs.Fields.Item(0).Value)' in field '$($rs.Fields.Item(0).Name)'"
+    $verdict = if ("$($rs.Fields.Item(0).Value)" -eq '42') { 'agrees' } else { 'DIFFERS' }
+    Record 'prepared' 'F-12' 'a prepared ADO command works without prepare-time metadata' `
+        "a prepared ADODB.Command with one integer parameter returned '$($rs.Fields.Item(0).Value)' in field '$($rs.Fields.Item(0).Name)'" $verdict
     $rs.Close()
 }
 

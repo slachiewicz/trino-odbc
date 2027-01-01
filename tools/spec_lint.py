@@ -13,6 +13,7 @@ Checks:
   tables     every table row has as many cells as its header
   pins       a heading that names a pinned upstream names the pinned ref, and
              README.md and SPEC.md agree on the draft number and date
+  smoke      a check cited as "smoke `name`" is one the smoke run records
   assets     smoke/assets.lock downloads the driver and Trino releases that
              upstreams.lock pins
 """
@@ -190,6 +191,30 @@ def check_pins(lines, lock, readme):
     return errors
 
 
+def check_smoke(lines, sources):
+    """`smoke `a`, `b-*`` cites checks by the id the scripts in smoke/ record."""
+    python_ids = set(re.findall(r"""\brecord\(\s*["']([a-z0-9-]+)["']""", sources))
+    # The MSDASQL script appends the bitness of its process; "column-$(...)" is a prefix.
+    shell = re.findall(r"""\bRecord ["']([a-z0-9-]+)(["']|\$)""", sources)
+    exact = {name for name, end in shell if end != "$"}
+    prefixes = {name for name, end in shell if end == "$"}
+
+    def known(name):
+        if name.endswith("-*"):
+            return name[:-1] in prefixes
+        stem = re.sub(r"-(32|64)$", "", name)
+        return name in python_ids or stem in exact or any(stem.startswith(p) for p in prefixes)
+
+    errors = []
+    for i, line in enumerate(lines):
+        for cited in re.findall(r"\bsmoke (`[^|]*)", line):
+            for name in re.findall(r"`([^`:]+)`", cited):
+                if not known(name):
+                    errors.append(f"SPEC.md:{i + 1}: smoke check `{name}` is not recorded "
+                                  "by any script in smoke/")
+    return errors
+
+
 # smoke/assets.lock name -> the upstream whose pinned ref its URL must carry.
 ASSET_UPSTREAM = {"driver": "stackable-odbc-trino", "trino": "trino"}
 
@@ -211,11 +236,12 @@ def check_assets(assets_text, lock):
     return errors
 
 
-def lint(spec_text, lock, readme, upstream_root, strict=False, assets=""):
+def lint(spec_text, lock, readme, upstream_root, strict=False, assets="", smoke=""):
     lines = spec_text.splitlines()
     errors = check_ids(lines) + check_sections(lines) + check_tables(lines)
     ev_errors, notes = check_evidence(lines, lock, upstream_root, strict)
     errors += ev_errors + check_pins(lines, lock, readme) + check_assets(assets, lock)
+    errors += check_smoke(lines, smoke)
     return errors, notes
 
 
@@ -225,11 +251,13 @@ def main():
                     help="fail when a cited upstream has not been fetched")
     args = ap.parse_args()
     assets = ROOT / "smoke" / "assets.lock"
+    scripts = [*(ROOT / "smoke").rglob("*_observe.py"), *(ROOT / "smoke").rglob("*_observe.ps1")]
     errors, notes = lint((ROOT / "SPEC.md").read_text(),
                          read_lock(ROOT / "upstreams.lock"),
                          (ROOT / "README.md").read_text(),
                          ROOT / ".upstream", args.strict,
-                         assets.read_text() if assets.exists() else "")
+                         assets.read_text() if assets.exists() else "",
+                         "\n".join(p.read_text() for p in scripts))
     for n in notes:
         print(f"note: {n}")
     for e in errors:
