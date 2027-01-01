@@ -77,19 +77,19 @@ class PQTest:
         return (f'{KIND}.Contents("{self.host}", {self.port}, "{catalog}", null, {user}, "http", '
                 f'[Source = "{self.run.source("pq-" + name)}"{options}])')
 
-    def https(self):
+    def https(self, host=None):
         """The arguments TestConnection itself passes: no user, no protocol, no options."""
-        return f'{KIND}.Contents("{self.host}", {self.https_port}, "tpch")'
+        return f'{KIND}.Contents("{host or self.host}", {self.https_port}, "tpch")'
 
     def file(self, name, query):
         path = self.work / f"{name}.query.pq"
         path.write_text(query, encoding="utf-8")
         return str(path)
 
-    def evaluate(self, name, body, catalog="memory", schema="default", options="", fold=False, env=None):
+    def evaluate(self, name, body, catalog="memory", schema="default", options="", fold=False, env=None, user='"smoke"'):
         """Run `body`, an M expression over `T`, a function from table name to table."""
-        query = (f"let\n    Source = {self.source(name, catalog, options)},\n"
-                 f'    T = (name) => Source{{[Name = "{schema}"]}}[Data]{{[Name = name]}}[Data]\nin\n    {body}\n')
+        query = (f"let\n    Source = {self.source(name, catalog, options, user)},\n"
+                 f'    T = (name) => Source{{[Name = "{catalog}"]}}[Data]{{[Name = "{schema}"]}}[Data]{{[Name = name]}}[Data]\nin\n    {body}\n')
         args = ["--queryFile", self.file(name, query)] + (["--failOnFoldingFailure"] if fold else [])
         result = self.call("run-test", *args, env=env)
         result = result[0] if isinstance(result, list) else result
@@ -111,7 +111,7 @@ class Evaluation:
         self.sql = [re.sub(r"\s+", " ", q[0]) for q in queries]
         # Metadata lookups and the connect-time probe are not what the expression asked for.
         self.data_sql = [s for s in self.sql if "information_schema" not in s and "system.jdbc" not in s
-                         and "version()" not in s]
+                         and "version()" not in s and not s.startswith("SHOW SCHEMAS FROM")]
         self.failed_sql = [q for q in queries if q[1] == "FAILED"]
 
     def __str__(self):
@@ -143,39 +143,59 @@ def credential(run, pq):
 
 
 def password_credential(run, pq):
-    answer = pq.store_credential("password", pq.https(), "UsernamePassword",
-                                 {"Username": "smoke", "Password": "smoke-password"})
+    for name, host in (("password", None), ("password-ip", "127.0.0.1")):
+        answer = pq.store_credential(name, pq.https(host), "UsernamePassword",
+                                     {"Username": "smoke", "Password": "smoke-password"})
     run.record("connector-password-credential", "P-3", "", f"password credential stored: {json.dumps(answer)}", None)
 
 
+def catalogs_over_https(pq, name, host=None):
+    result = pq.call("run-test", "--queryFile", pq.file(name, f'Table.SelectColumns({pq.https(host)}, {{"Name"}})'))[0]
+    return result["Status"] == "Passed", json.dumps(result["Output"] or result["Details"], ensure_ascii=False)
+
+
 def password_over_https(run, pq):
-    query = f'Table.SelectColumns({pq.https()}, {{"Name"}})'
-    result = pq.call("run-test", "--queryFile", pq.file("https", query))[0]
-    run.record("connector-password", "P-3, T-2", "a password credential over HTTPS connects, and the certificate is "
-               "checked against the Windows store", json.dumps(result, ensure_ascii=False)[:900],
-               result["Status"] == "Passed" and "tiny" in [r.get("Name") for r in result["Output"]])
+    passed, answer = catalogs_over_https(pq, "https")
+    run.record("connector-password", "P-3, T-2", "a password credential connects over HTTPS when only the Windows "
+               "store knows the authority", answer[:600], passed and '"tpch"' in answer)
+
+
+def certificate_checked(run, pq):
+    # The certificate names localhost and not 127.0.0.1.
+    passed, answer = catalogs_over_https(pq, "https-ip", "127.0.0.1")
+    run.record("connector-certificate", "T-2", "a server whose certificate does not fit its name is refused",
+               answer[:600], not passed and "certificate" in answer.lower())
 
 
 def test_connection(run, pq):
     answer = pq.call("test-connection", "--queryFile", pq.file("test-password", pq.https()))
     run.record("connector-test-connection", "P-11", "`TestConnection` succeeds with a password credential over HTTPS",
-               json.dumps(answer, ensure_ascii=False)[:900], answer.get("Status") == "Success")
+               json.dumps(answer, ensure_ascii=False)[:600], answer.get("Status") == "Success")
+
+
+NO_PROPERTIES = "No properties were defined"
 
 
 def test_connection_anonymous(run, pq):
     answer = pq.call("test-connection", "--queryFile", pq.file("test-anon", pq.source("credential", "memory")))
-    run.record("connector-test-connection-anonymous", "P-11", "", json.dumps(answer, ensure_ascii=False)[:900], None)
+    run.record("connector-test-connection-anonymous", "P-11", "`TestConnection` fails with an anonymous credential, "
+               "before Trino is asked", json.dumps(answer, ensure_ascii=False)[:600],
+               answer.get("Status") == "Failure" and NO_PROPERTIES in json.dumps(answer))
 
 
-def schemas(run, pq):
-    got = pq.evaluate("navigation", 'Table.SelectColumns(Source, {"Name"})', catalog="tpch")
-    run.record("connector-schemas", "P-4", "opening the navigator lists the schemas of one catalog",
-               str(got), got.passed and "tiny" in values(got, "Name"))
+def anonymous_without_user(run, pq):
+    got = pq.evaluate("no-user", 'Table.SelectColumns(Source, {"Name"})', user="null")
+    run.record("connector-anonymous-no-user", "P-3", "an anonymous credential without `User` fails in the engine, "
+               "before Trino is asked", str(got), not got.passed and NO_PROPERTIES in got.message and not got.sql)
 
-def tables(run, pq):
-    got = pq.evaluate("tables", 'Table.SelectColumns(Source{[Name = "tiny"]}[Data], {"Name"})', catalog="tpch")
-    run.record("connector-tables", "P-4", "expanding a schema lists its tables",
-               str(got), got.passed and {"nation", "orders"} <= set(values(got, "Name")))
+
+def navigation(name, claim, steps, wanted):
+    def check(run, pq):
+        got = pq.evaluate(name, f'Table.SelectColumns(Source{steps}, {{"Name"}})', catalog="tpch")
+        run.record("connector-" + name, "P-4", claim,
+                   f"{sorted(filter(None, values(got, 'Name')))} {got.message}; all SQL: {' ;; '.join(got.sql)[:900]}",
+                   got.passed and wanted <= set(values(got, "Name")))
+    return check
 
 
 def prompt_mode(run, pq):
@@ -288,10 +308,18 @@ FIRST = [
 ]
 CHECKS = [
     ("connector-password", "P-3, T-2", password_over_https),
+    ("connector-certificate", "T-2", certificate_checked),
     ("connector-test-connection", "P-11", test_connection),
     ("connector-test-connection-anonymous", "P-11", test_connection_anonymous),
-    ("connector-schemas", "P-4", schemas),
-    ("connector-tables", "P-4", tables),
+    ("connector-anonymous-no-user", "P-3", anonymous_without_user),
+    ("connector-catalogs", "P-4", navigation(
+        "catalogs", "the navigator opens on every catalog, not only the one in the required `Catalog` field",
+        "", {"memory", "system", "tpch"})),
+    ("connector-schemas", "P-4", navigation(
+        "schemas", "expanding a catalog lists its schemas", '{[Name = "tpch"]}[Data]', {"tiny", "sf1"})),
+    ("connector-tables", "P-4", navigation(
+        "tables", "expanding a schema lists its tables",
+        '{[Name = "tpch"]}[Data]{[Name = "tiny"]}[Data]', {"nation", "orders"})),
     ("connector-noprompt", "A-4, P-3", prompt_mode),
     *[("connector-read-" + c, "M-6", read_column(c))
       for c in ("text", "short", "d", "ts3", "ts6", "tstz", "t", "amount", "dbl", "flag", "js", "arr", "uid", "bin")],
