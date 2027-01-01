@@ -36,7 +36,9 @@ WORKERS = 3  # evaluations at a time; each starts a PQTest and an engine process
 SETUP = [
     f"DROP TABLE IF EXISTS memory.default.{SUITE_TABLE}",
     f"""CREATE TABLE memory.default.{SUITE_TABLE} AS SELECT t.*, rpad('', 40000, 'x') AS long,
-      9007199254740991 + id AS big FROM (VALUES
+      9007199254740991 + id AS big,
+      -- the second is the first, rounded to the millisecond
+      CASE id WHEN 1 THEN TIME '03:04:05.678901' ELSE TIME '03:04:05.679000' END AS t6 FROM (VALUES
       (1, CAST('O''Brien' AS varchar), CAST('x' AS varchar(10)), DATE '2026-01-02',
        TIMESTAMP '2026-01-02 03:04:05.678', TIMESTAMP '2026-01-02 03:04:05.678901',
        TIMESTAMP '2026-01-02 03:04:05.678 Europe/Warsaw', TIME '03:04:05', CAST(1.50 AS decimal(10,2)),
@@ -329,6 +331,15 @@ def microsecond_filter(run, pq):
                got.passed and got.rows == [] and any("where" in s for s in got.data_sql))
 
 
+def time_microsecond_filter(run, pq):
+    # The value is in row 1; row 2 holds it rounded to the millisecond.
+    expression = f'Table.SelectRows(T("{SUITE_TABLE}"), each [t6] = #time(3, 4, 5.678901))[[id], [t6]]'
+    got = pq.evaluate("time-microseconds", expression, fold=True)
+    run.record("connector-time-microsecond-filter", "P-2", "an equality filter on a `time(6)` value with microseconds "
+               "folds and silently returns the row at the rounded millisecond instead", str(got),
+               got.passed and values(got, "id") == [2] and any("where" in s for s in got.data_sql))
+
+
 def long_text(run, pq):
     # Measured here: the engine folds Text.Length, and then no long value is fetched.
     got = pq.evaluate("long", f'T("{SUITE_TABLE}")[[long]]')
@@ -404,6 +415,7 @@ CHECKS = [
     ("connector-time-filter", "P-2", time_filter),
     ("connector-time-slicer", "P-2", time_slicer),
     ("connector-microsecond-filter", "P-2", microsecond_filter),
+    ("connector-time-microsecond-filter", "P-2", time_microsecond_filter),
     ("connector-bigint-filter", "P-2", bigint_filter),
     ("connector-native-query-navigator", "P-7", native_query("navigator", "Source")),
     ("connector-native-query-catalog", "P-7", native_query("catalog", 'Source{[Name = "memory"]}[Data]')),
