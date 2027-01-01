@@ -60,4 +60,4 @@ jobs:
           name: windows-smoke-results
           path: results/
       - name: Fail when an observation differs from the spec
-        run: python smoke/report.py results --fail-on-difference > $null
+        run: python smoke/report.py results --fail-on-difference --require odbc,msdasql-64,msdasql-32 > $null

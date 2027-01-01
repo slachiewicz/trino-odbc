@@ -343,7 +343,7 @@ def prepare_metadata(run):
     texts = [r[0] for r in run.server_saw(run.source("prepare"), wait_for_end=True)]
     run.record("prepare-on-server", "F-12", "no `DESCRIBE OUTPUT` is sent",
                f"the coordinator received: {texts}",
-               not any("DESCRIBE" in t.upper() for t in texts))
+               any("SELECT 1 AS a" in t for t in texts) and not any("DESCRIBE" in t.upper() for t in texts))
 
 
 def parameters(run):
@@ -468,10 +468,12 @@ def warnings(run):
     sql = "SELECT a FROM (SELECT a FROM (VALUES 1, 2) AS t(a) ORDER BY a)"
     warned = run.server_warnings(sql)
     rc = execute(stmt, sql)
-    found = diag(SQL_HANDLE_STMT, stmt.value) if rc == SQL_SUCCESS_WITH_INFO else []
+    fetched = odbc.SQLFetch(stmt)
+    found = [] if rc == fetched == SQL_SUCCESS else diag(SQL_HANDLE_STMT, stmt.value)
     run.record("server-warning", "S-8", "server warnings are not surfaced",
                f"Trino answers the statement with warnings {warned} over REST; through the driver it -> "
-               f"{rc_name(rc)} {found}", bool(warned) and rc == SQL_SUCCESS)
+               f"{rc_name(rc)}, SQLFetch -> {rc_name(fetched)} {found}",
+               bool(warned) and rc == fetched == SQL_SUCCESS)
     conn.close()
 
 
@@ -487,9 +489,10 @@ def odbc2(run):
                f"with SQL_ATTR_ODBC_VERSION = SQL_OV_ODBC2, SQLDescribeCol reports date as {types[0]} and "
                f"timestamp as {types[1]}", types == [9, 11])
     concise = [col_attr(stmt, c, SQL_DESC_CONCISE_TYPE) for c in (1, 2)]
-    run.record("odbc2-colattribute-codes", "O-2", "",
+    run.record("odbc2-colattribute-codes", "O-2",
+               "the Driver Manager maps the codes of `SQLColAttribute(SQL_DESC_CONCISE_TYPE)` too",
                f"with SQL_OV_ODBC2, SQLColAttribute(SQL_DESC_CONCISE_TYPE) reports date as {concise[0]} and "
-               f"timestamp as {concise[1]}", None)
+               f"timestamp as {concise[1]}", concise == [9, 11])
     odbc.SQLFreeStmt(stmt, c_ushort(SQL_CLOSE))
     check(odbc.SQLColumnsW(stmt, wide("tpch"), c_short(SQL_NTS), wide("tiny"), c_short(SQL_NTS),
                            wide("orders"), c_short(SQL_NTS), wide("orderdate"), c_short(SQL_NTS)),
@@ -508,9 +511,11 @@ def odbc2(run):
     stmt = conn.stmt()
     rc3 = execute(stmt, "SELECT FROM")
     state3 = states(SQL_HANDLE_STMT, stmt.value)
-    run.record("odbc2-sqlstate", "O-2", "",
+    run.record("odbc2-sqlstate", "O-2",
+               "the Microsoft Driver Manager hands the driver's `HY000` to an ODBC 2.x application unchanged",
                f"a syntax error -> {rc_name(rc3)} {state3} for an ODBC 3.x application and {rc_name(rc2)} {state2} "
-               "for an ODBC 2.x one (the 2.x state for a syntax error is 37000)", None)
+               "for an ODBC 2.x one (the 2.x form of HY000 is S1000)",
+               state3 == ["HY000"] and state2 == ["HY000"], windows_only=True)
     conn.close()
 
 
@@ -593,6 +598,11 @@ def type_mapping(run):
                "and `SQL_NO_TOTAL` (-4) from `SQLColAttribute`",
                f"(SQLDescribeCol size, SQL_DESC_LENGTH, SQL_DESC_DISPLAY_SIZE, SQL_DESC_OCTET_LENGTH): {unbounded}",
                all(v[0] == 0 and v[1] == SQL_NO_TOTAL for v in unbounded.values()))
+    octets = {n: lengths[n][2] for n in names + ("varbinary", "uuid")}
+    run.record("unbounded-octet-length", "M-6",
+               "`SQL_DESC_OCTET_LENGTH` of a column without a size is a computed 4294967295 or 17179869180, where "
+               "ODBC asks for `SQL_NO_TOTAL` (-4)",
+               f"SQL_DESC_OCTET_LENGTH: {octets}", all(v in (4294967295, 17179869180) for v in octets.values()))
     run.record("uuid-type", "M-13", "Stackable reports uuid as `SQL_WVARCHAR` (-9)",
                f"uuid: {seen['uuid']}", seen["uuid"].get("type") == SQL_WVARCHAR)
     run.record("interval-type", "M-12", "Stackable maps intervals to `SQL_WVARCHAR` (-9)",

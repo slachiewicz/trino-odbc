@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Turn the smoke run's JSON results into one Markdown report.
 
-  python smoke/report.py <results dir> [--out report.md] [--fail-on-difference]
+  python smoke/report.py <results dir> [--out report.md]
+  python smoke/report.py <results dir> --fail-on-difference --require odbc,msdasql-64
 
 The report goes to --out, and to the job summary when GITHUB_STEP_SUMMARY is
-set; both are written as UTF-8 whatever the console's code page. Exit status 1 with --fail-on-difference when a check DIFFERS from what
-SPEC.md claims or could not run (ERROR), or when no results were found.
+set; both are written as UTF-8 whatever the console's code page. With
+--fail-on-difference the exit status is 1 when a check DIFFERS from what
+SPEC.md claims, when one could not run (ERROR), or when a required suite, or
+every suite, left no results.
 """
 
 import io
@@ -47,7 +50,11 @@ def main():
         with io.open(target, mode, encoding="utf-8") as out:
             out.write(text)
     sys.stdout.buffer.write(text.encode("ascii", "backslashreplace"))
-    bad = counts.get("DIFFERS", 0) + counts.get("ERROR", 0)
+    required = sys.argv[sys.argv.index("--require") + 1].split(",") if "--require" in sys.argv else []
+    missing = set(required) - {s["suite"] for s in suites if s["results"]}
+    for name in sorted(missing):
+        print(f"no results from suite {name}", file=sys.stderr)
+    bad = counts.get("DIFFERS", 0) + counts.get("ERROR", 0) + len(missing)
     return 1 if strict and (bad or not rows) else 0
 
 
