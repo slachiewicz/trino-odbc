@@ -36,7 +36,7 @@ key -genkeypair -keystore "$etc/server.p12" -alias server -keyalg RSA -keysize 2
   -dname "CN=localhost"
 key -certreq -keystore "$etc/server.p12" -alias server |
   key -gencert -keystore "$work/ca.p12" -alias ca -rfc -validity 2 \
-    -ext san=dns:localhost,ip:127.0.0.1 -ext eku=serverAuth > "$work/server.pem"
+    -ext san=dns:localhost -ext eku=serverAuth > "$work/server.pem"
 key -importcert -keystore "$etc/server.p12" -alias ca -file "$work/ca.pem" -noprompt
 key -importcert -keystore "$etc/server.p12" -alias server -file "$work/server.pem" -noprompt
 
