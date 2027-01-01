@@ -514,6 +514,25 @@ def odbc2(run):
     conn.close()
 
 
+def sqlstates(run):
+    conn = Connection(run.base, run.source("sqlstate"))
+    stmt = conn.stmt()
+    seen = {}
+    for name, sql in (("a syntax error", "SELECT FROM"),
+                      ("a missing table", "SELECT * FROM memory.default.no_such_table"),
+                      ("a missing column", "SELECT no_such_column FROM tpch.tiny.nation")):
+        rc = execute(stmt, sql)
+        records = diag(SQL_HANDLE_STMT, stmt.value)
+        seen[name] = (rc_name(rc), [(d[0], d[1]) for d in records])
+        odbc.SQLFreeStmt(stmt, c_ushort(SQL_CLOSE))
+    run.record("query-error-sqlstate", "O-9",
+               "syntax and name errors are posted as `HY000`, not `42000`, `42S02` or `42S22`, with Trino's "
+               "error code as the native error",
+               f"(SQLSTATE, native error): {seen}",
+               all(v[1] and v[1][0][0] == "HY000" and v[1][0][1] > 0 for v in seen.values()))
+    conn.close()
+
+
 def ansi_text(run):
     conn = Connection(run.base, run.source("ansi"))
     stmt = conn.stmt()
@@ -598,6 +617,7 @@ CHECKS = [("driver", "-", identity), ("block-cursor", "O-7", block_cursor), ("ma
           ("prepare-metadata", "F-12", prepare_metadata), ("parameters", "S-2", parameters),
           ("row-count", "S-4", row_count), ("close-cursor", "S-6", close_cursor),
           ("metadata-source", "F-11", metadata_source), ("server-warning", "S-8", warnings),
+          ("query-error-sqlstate", "O-9", sqlstates),
           ("odbc2-type-codes", "O-2", odbc2), ("sql-c-char", "O-1", ansi_text),
           ("type-table", "M-1..M-16", type_mapping), ("password-over-http", "A-2", password_over_http),
           ("cross-thread-cancel", "O-13, P-10", cross_thread_cancel)]
