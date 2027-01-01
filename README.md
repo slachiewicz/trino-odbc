@@ -21,7 +21,9 @@ Windows BI tools (Excel, Power BI Desktop and Gateway, Tableau, SSIS, Access) to
 - [`tools/`](tools): `fetch-upstreams.sh` clones the pinned sources into `.upstream/`,
   `spec_lint.py` checks IDs, references and citations, `upstream_drift.py` reports
   upstream releases newer than the pins
-- [`AGENTS.md`](AGENTS.md): working rules for maintaining the spec
+- [`AGENTS.md`](AGENTS.md): working rules for maintaining the spec, for people and for
+  coding agents; [`.claude/`](.claude) holds two agent skills (`verify`,
+  `sync-upstream`) and a session-start script that fetches the pinned sources
 
 ## Status
 
