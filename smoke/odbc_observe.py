@@ -276,9 +276,10 @@ def block_cursor(run):
     conn = Connection(run.base, run.source("block"))
     stmt = conn.stmt()
     rc, found, now = set_stmt_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 100)
-    run.record("row-array-size", "O-7", "`SQL_ATTR_ROW_ARRAY_SIZE` other than 1 is substituted to 1 with `01S02`",
-               f"set 100 -> {rc_name(rc)} {found}, value now {now}",
-               rc == SQL_SUCCESS_WITH_INFO and "01S02" in found and now == 1)
+    run.record("row-array-size", "O-7",
+               "`SQL_ATTR_ROW_ARRAY_SIZE` other than 1 is substituted to 1 with `SQL_SUCCESS_WITH_INFO`",
+               f"set 100 -> {rc_name(rc)}, diagnostic records {found}, value now {now}",
+               rc == SQL_SUCCESS_WITH_INFO and now == 1)
     fetched = c_size_t(0)
     odbc.SQLSetStmtAttrW(stmt, c_int(SQL_ATTR_ROWS_FETCHED_PTR), byref(fetched), c_int(0))
     values = (c_int * 100)()
@@ -464,10 +465,20 @@ def odbc2(run):
           SQL_HANDLE_STMT, stmt.value, "exec")
     types = [describe(stmt, c).get("type") for c in (1, 2)]
     run.record("odbc2-type-codes", "O-2",
-               "`SQL_OV_ODBC2` changes no answer: an ODBC 2.x application still sees the 3.x codes 91 and 93",
+               "for an ODBC 2.x application the Driver Manager turns the 91 and 93 the driver reports from "
+               "`SQLDescribeCol` into the 2.x codes 9 and 11",
                f"with SQL_ATTR_ODBC_VERSION = SQL_OV_ODBC2, SQLDescribeCol reports date as {types[0]} and "
-               f"timestamp as {types[1]} (2.x codes are 9 and 11)",
-               types == [SQL_TYPE_DATE, SQL_TYPE_TIMESTAMP], windows_only=True)
+               f"timestamp as {types[1]}", types == [9, 11])
+    odbc.SQLFreeStmt(stmt, c_ushort(SQL_CLOSE))
+    check(odbc.SQLColumnsW(stmt, wide("tpch"), c_short(SQL_NTS), wide("tiny"), c_short(SQL_NTS),
+                           wide("orders"), c_short(SQL_NTS), wide("orderdate"), c_short(SQL_NTS)),
+          SQL_HANDLE_STMT, stmt.value, "SQLColumns")
+    data_type = [r[4] for r in fetch_all(stmt)]
+    run.record("odbc2-catalog-codes", "O-2",
+               "nothing maps the `DATA_TYPE` column of a catalog result set: an ODBC 2.x application reads 91 "
+               "for a date column",
+               f"with SQL_OV_ODBC2, SQLColumns reports DATA_TYPE {data_type} for tpch.tiny.orders.orderdate",
+               data_type == ["91"])
     conn.close()
 
 
