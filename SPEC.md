@@ -556,8 +556,10 @@ Scorecard, `SQLBrowseConnect` and `ConfigDriverW`.
   Changes" and "SQLSTATE Mappings" and "Transfer Octet Length" read 2027-01-01)
 - Smoke run of 2027-01-01 (§5): Stackable v0.4.0 x64 from its release zip on a hosted
   `windows-2025` runner against Trino 484 in WSL 2,
-  https://github.com/slachiewicz/trino-odbc/actions/runs/53163567707 (GitHub
-  deletes old logs; a new run reproduces it); the ODBC checks also
+  https://github.com/slachiewicz/trino-odbc/actions/runs/53163567707, and with the Power BI
+  connector under PQTest 2.160.2
+  https://github.com/slachiewicz/trino-odbc/actions/runs/53175883726 (GitHub
+  deletes old logs; a new run reproduces them); the ODBC checks also
   under unixODBC 2.3.12 on Linux
 - https://learn.microsoft.com/en-us/power-bi/connect-data/service-gateway-custom-connectors
 - https://learn.microsoft.com/en-us/power-query/handling-gateway-support
