@@ -35,7 +35,7 @@ WORKERS = 3  # evaluations at a time; each starts a PQTest and an engine process
 # One row per value a filter below looks for, and one that it must leave out.
 SETUP = [
     f"DROP TABLE IF EXISTS memory.default.{SUITE_TABLE}",
-    f"""CREATE TABLE memory.default.{SUITE_TABLE} AS SELECT * FROM (VALUES
+    f"""CREATE TABLE memory.default.{SUITE_TABLE} AS SELECT t.*, rpad('', 40000, 'x') AS long FROM (VALUES
       (1, CAST('O''Brien' AS varchar), CAST('x' AS varchar(10)), DATE '2026-01-02',
        TIMESTAMP '2026-01-02 03:04:05.678', TIMESTAMP '2026-01-02 03:04:05.678901',
        TIMESTAMP '2026-01-02 03:04:05.678 Europe/Warsaw', TIME '03:04:05', CAST(1.50 AS decimal(10,2)),
@@ -151,7 +151,7 @@ def password_credential(run, pq):
 
 def catalogs_over_https(pq, name, host=None):
     result = pq.call("run-test", "--queryFile", pq.file(name, f'Table.SelectColumns({pq.https(host)}, {{"Name"}})'))[0]
-    return result["Status"] == "Passed", json.dumps(result["Output"] or result["Details"], ensure_ascii=False)
+    return result["Status"] == "Passed", json.dumps(result.get("Output") or result.get("Details"), ensure_ascii=False)
 
 
 def password_over_https(run, pq):
@@ -210,7 +210,13 @@ def prompt_mode(run, pq):
                modes == ["NoPrompt"])
 
 
-WANTED = {"text": "O'Brien", "short": "x", "amount": 1.5, "dbl": 1.5, "flag": True}
+# The first row, as each column should arrive. The session is in UTC, Warsaw is one hour ahead.
+WANTED = {
+    "text": "O'Brien", "short": "x", "d": "2026-01-02", "ts3": "2026-01-02T03:04:05.678",
+    "ts6": "2026-01-02T03:04:05.678901", "tstz": "2026-01-02T02:04:05.678", "t": "03:04:05", "amount": 1.5,
+    "dbl": 1.5, "flag": True, "js": '{"a":1}', "arr": "[1, 2]", "uid": "12151fd2-7586-11e9-8f9e-2a86e4085a59",
+    "bin": "AQI=",
+}
 
 
 def read_column(column):
@@ -218,7 +224,7 @@ def read_column(column):
         got = pq.evaluate(f"read-{column}", f'Table.SelectColumns(T("{SUITE_TABLE}"), {{"{column}"}})')
         run.record("connector-read-" + column, "M-6", "the column reads through the connector", str(got),
                    got.passed and len(got.rows) == 2
-                   and (column not in WANTED or WANTED[column] in values(got, column)))
+                   and WANTED[column] in values(got, column))
     return check
 
 
@@ -270,9 +276,38 @@ def fold(name, body, where, shape, right):
 
 
 def time_filter(run, pq):
-    got = pq.evaluate("fold-time", f'Table.SelectRows(T("{SUITE_TABLE}"), each [t] = #time(3, 4, 5))[[id]]', fold=True)
-    run.record("connector-time-filter", "P-2", "a filter on a `time` column is refused, not answered with no rows",
-               str(got), not got.passed and NOT_FOLDED in got.message)
+    got = pq.evaluate("time", f'Table.SelectRows(T("{SUITE_TABLE}"), each [t] = #time(3, 4, 5))[[id]]', fold=True)
+    run.record("connector-time-filter", "P-2", "a filter on a `time` column folds and finds the row", str(got),
+               got.passed and values(got, "id") == [1] and any("where" in s for s in got.data_sql))
+
+
+def time_slicer(run, pq):
+    # The connector's comments say a Power BI time slicer compares on this base date.
+    got = pq.evaluate("time-slicer", f'Table.SelectRows(T("{SUITE_TABLE}"), each DateTime.From([t]) = '
+                      '#datetime(1899, 12, 30, 3, 4, 5))[[id]]', fold=True)
+    run.record("connector-time-slicer", "P-2", "a `time` column compared as a datetime is refused, not answered with "
+               "no rows", str(got), not got.passed and NOT_FOLDED in got.message)
+
+
+def microsecond_filter(run, pq):
+    expression = f'Table.SelectRows(T("{SUITE_TABLE}"), each [ts6] = #datetime(2026, 1, 2, 3, 4, 5.678901))[[id]]'
+    got = pq.evaluate("microseconds", expression, fold=True)
+    run.record("connector-microsecond-filter", "P-2", "an equality filter on a `timestamp(6)` value with microseconds "
+               "folds and silently finds no row", str(got),
+               got.passed and got.rows == [] and any("where" in s for s in got.data_sql))
+
+
+def long_text(run, pq):
+    got = pq.evaluate("long", f'Table.TransformColumns(T("{SUITE_TABLE}")[[long]], {{{{"long", Text.Length}}}})')
+    run.record("connector-long-text", "M-6", "a 40000-character `varchar` value arrives whole", str(got),
+               got.passed and values(got, "long") == [40000, 40000])
+
+
+def other_catalog(run, pq):
+    got = pq.evaluate("other-catalog", 'Table.SelectColumns(Source{[Name = "memory"]}[Data], {"Name"})', catalog="tpch")
+    run.record("connector-other-catalog", "P-4, F-11", "expanding a catalog other than the one in the `Catalog` field "
+               "shows nothing", f"{values(got, 'Name')} {got.message}; all SQL: {' ;; '.join(got.sql)[:900]}",
+               got.passed and got.rows == [])
 
 
 def not_foldable(run, pq):
@@ -285,7 +320,8 @@ def not_foldable(run, pq):
 
 def native_query(run, pq):
     got = pq.evaluate("native", 'Value.NativeQuery(Source, "SELECT 42 AS answer")')
-    run.record("connector-native-query", "P-7", "no native-query entry", str(got), None)
+    run.record("connector-native-query", "P-7", "`Value.NativeQuery` is refused", str(got),
+               not got.passed and "Native queries aren't supported" in got.message)
 
 
 def options(run, pq):
@@ -320,12 +356,16 @@ CHECKS = [
     ("connector-tables", "P-4", navigation(
         "tables", "expanding a schema lists its tables",
         '{[Name = "tpch"]}[Data]{[Name = "tiny"]}[Data]', {"nation", "orders"})),
+    ("connector-other-catalog", "P-4, F-11", other_catalog),
     ("connector-noprompt", "A-4, P-3", prompt_mode),
     *[("connector-read-" + c, "M-6", read_column(c))
-      for c in ("text", "short", "d", "ts3", "ts6", "tstz", "t", "amount", "dbl", "flag", "js", "arr", "uid", "bin")],
+      for c in WANTED],
+    ("connector-long-text", "M-6", long_text),
     ("connector-fold-control", "P-2", not_foldable),
     *[("connector-fold-" + f[0], "P-2", fold(*f)) for f in FOLDS],
     ("connector-time-filter", "P-2", time_filter),
+    ("connector-time-slicer", "P-2", time_slicer),
+    ("connector-microsecond-filter", "P-2", microsecond_filter),
     ("connector-native-query", "P-7", native_query),
     ("connector-session-properties", "P-9", options),
 ]
