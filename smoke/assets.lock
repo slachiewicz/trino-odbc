@@ -4,3 +4,4 @@ driver https://github.com/stackabletech/stackable-odbc-trino/releases/download/v
 trino https://github.com/trinodb/trino/releases/download/484/trino-server-484.tar.gz 4b2d05f2e52fcc156b2f137cabc886353e5dde782d12bf71e290ffc13463b81a
 jdk https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz 760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0
 rootfs https://cloud-images.ubuntu.com/wsl/releases/24.04/20240423/ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz 8251e27ffff381a4af5f41dcb94d867de3e0d9774a9241908ab34555d99315ea
+pqtest https://api.nuget.org/v3-flatcontainer/microsoft.powerquery.sdktools/2.160.2/microsoft.powerquery.sdktools.2.160.2.nupkg 861e4e1dbc60f58b7a8cda5f5364baa9d218ac367f09ad53d4cefa4605151656
